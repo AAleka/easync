@@ -20,6 +20,8 @@ int validate_snapshot_id(const char* id);
 
 int vs_map_win_error(unsigned long err);
 
+int path_is_inside(const char* child, const char* parent, int* inside);
+
 #ifdef __cplusplus
 }
 #endif

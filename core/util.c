@@ -3,6 +3,7 @@
 
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>
+#include <sysinfoapi.h>
 
 #include <easync/easync.h>
 #include "util.h"
@@ -217,4 +218,71 @@ int validate_snapshot_id(const char* id)
     }
 
     return VS_OK;
+}
+
+int path_is_inside(const char* child, const char* parent, int* inside)
+{
+    if (!child || !parent || !inside)
+        return VS_ERR_INVALID;
+
+    *inside = 1;
+
+    int rc = VS_OK;
+    wchar_t *child_w = NULL, *parent_w = NULL;
+    wchar_t child_w_full[MAX_PATH], parent_w_full[MAX_PATH];
+    DWORD len = 0;
+
+    rc = vs_utf8_to_wide(child, &child_w);
+    if (rc != VS_OK)
+        goto cleanup;
+
+    rc = vs_utf8_to_wide(parent, &parent_w);
+    if (rc != VS_OK)
+        goto cleanup;
+
+    len = GetFullPathNameW(child_w, MAX_PATH, child_w_full, NULL);
+    if (len == 0)
+    {
+        rc = vs_map_win_error(GetLastError());
+        goto cleanup;
+    }
+
+    if (len >= MAX_PATH)
+    {
+        rc = VS_ERR_INVALID;
+        goto cleanup;
+    }
+
+    len = GetFullPathNameW(parent_w, MAX_PATH, parent_w_full, NULL);
+    if (len == 0)
+    {
+        rc = vs_map_win_error(GetLastError());
+        goto cleanup;
+    }
+
+    if (len >= MAX_PATH)
+    {
+        rc = VS_ERR_INVALID;
+        goto cleanup;
+    }
+
+    size_t parent_len = wcslen(parent_w_full);
+    if (parent_w_full[parent_len-1] == '\\')
+    {
+        parent_w_full[parent_len-1] = '\0';
+        parent_len--;
+    }
+
+    if (_wcsnicmp(child_w_full, parent_w_full, parent_len) == 0 && 
+        (child_w_full[parent_len] == '\\' ||
+        child_w_full[parent_len] == '\0'))
+        goto cleanup;
+
+    *inside = 0;
+
+cleanup:
+    free(child_w);
+    free(parent_w);
+
+    return rc;
 }
