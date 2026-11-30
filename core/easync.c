@@ -31,32 +31,32 @@ const char* es_version(void)
 static int backup_chunk(void* user, const void* data, size_t n)
 {
     if (!user || (!data && n))
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
 
     backup_ctx* ctx = user;
-    int rc = VS_OK, object_exists = 0;
-    char out_hex[VS_HASH_HEX_LEN + 1];
+    int rc = ES_OK, object_exists = 0;
+    char out_hex[ES_HASH_HEX_LEN + 1];
 
     if (ctx->cancel && *ctx->cancel)
-        return VS_ERR_CANCELLED;
+        return ES_ERR_CANCELLED;
 
     rc = es_hash(data, n, out_hex);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         return rc;
 
     rc = ctx->st->has_object(ctx->st->ctx, out_hex, &object_exists);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         return rc;
     else if (!object_exists)
     {
         rc = ctx->st->put_object(ctx->st->ctx, out_hex, data, n);
-        if (rc != VS_OK)
+        if (rc != ES_OK)
             return rc;
         ctx->new_objects++;
     }
 
     rc = es_manifest_add_chunk(ctx->man, out_hex);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         return rc;
 
     ctx->done += n;
@@ -70,19 +70,19 @@ const char* es_strerr(int err)
 {
     switch (err)
     {
-        case VS_OK:
+        case ES_OK:
             return "Success";
-        case VS_ERR_NOMEM:
+        case ES_ERR_NOMEM:
             return "malloc failed";
-        case VS_ERR_INVALID:
+        case ES_ERR_INVALID:
             return "bad argument";
-        case VS_ERR_IO:
+        case ES_ERR_IO:
             return "reading or writing failed";
-        case VS_ERR_NOT_FOUND:
+        case ES_ERR_NOT_FOUND:
             return "file, object or snapshot doesn't exist";
-        case VS_ERR_CORRUPT:
+        case ES_ERR_CORRUPT:
             return "data on disk is damaged or malformed";
-        case VS_ERR_CANCELLED:
+        case ES_ERR_CANCELLED:
             return "user pressed cancel";
         default:
             return "unknown error code";
@@ -92,7 +92,7 @@ const char* es_strerr(int err)
 static int get_system_time(char utc_time[17])
 {
     if (!utc_time)
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
 
     SYSTEMTIME st;
     GetSystemTime(&st);
@@ -100,9 +100,9 @@ static int get_system_time(char utc_time[17])
     if (snprintf(utc_time, 17, "%04u%02u%02uT%02u%02u%02uZ", 
         (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay, 
         (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond) != 16)
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
 
-    return VS_OK;
+    return ES_OK;
 }
 
 int es_backup(const char* repo, const char* source, 
@@ -110,9 +110,9 @@ int es_backup(const char* repo, const char* source,
     char out_snapshot_id[32])
 {
     if (!repo || !source || !out_snapshot_id)
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
 
-    int rc = VS_OK, inside = 1;
+    int rc = ES_OK, inside = 1;
     void* buf = NULL;
     size_t len = 0;
     es_storage_t stor = {0};
@@ -125,21 +125,21 @@ int es_backup(const char* repo, const char* source,
 
     es_file_list_init(&files);
     rc = path_is_inside(repo, source, &inside);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         goto cleanup;
     else if (inside)
     {
-        rc = VS_ERR_INVALID;
+        rc = ES_ERR_INVALID;
         goto cleanup;
     }
 
     rc = es_local_open(repo, &stor);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         goto cleanup;
     ctx.st = &stor;
 
     rc = es_scan(source, &files);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         goto cleanup;
 
     for (size_t i = 0; i < files.count; ++i)
@@ -147,47 +147,47 @@ int es_backup(const char* repo, const char* source,
 
     char created[17];
     rc = get_system_time(created);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         goto cleanup;
 
     rc = es_manifest_create(source, created, &man);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         goto cleanup;
     ctx.man = man;
 
     for (size_t i = 0; i < files.count; ++i)
     {
         rc = es_manifest_add_entry(man, &files.items[i]);
-        if (rc != VS_OK)
+        if (rc != ES_OK)
             goto cleanup;
 
         if (!files.items[i].is_dir)
         {
             char* full_path = NULL;
             rc = es_path_join(source, files.items[i].rel_path, &full_path);
-            if (rc != VS_OK)
+            if (rc != ES_OK)
                 goto cleanup;
 
             ctx.current_path = files.items[i].rel_path;
             rc = es_chunk_file(full_path, backup_chunk, &ctx);
             free(full_path);
-            if (rc != VS_OK)
+            if (rc != ES_OK)
                 goto cleanup;
         }
     }
 
     if (ctx.cancel && *ctx.cancel)
     {
-        rc = VS_ERR_CANCELLED;
+        rc = ES_ERR_CANCELLED;
         goto cleanup;
     }
 
     rc = es_manifest_serialize(man, &buf, &len);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         goto cleanup;
 
     rc = stor.put_snapshot(stor.ctx, created, buf, len);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         goto cleanup;
 
     memcpy(out_snapshot_id, created, sizeof(created));

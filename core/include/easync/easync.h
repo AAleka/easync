@@ -10,13 +10,13 @@ extern "C" {
 
 typedef enum
 {
-    VS_OK            = 0,
-    VS_ERR_NOMEM     = -1,
-    VS_ERR_INVALID   = -2,
-    VS_ERR_IO        = -3,
-    VS_ERR_NOT_FOUND = -4,
-    VS_ERR_CORRUPT   = -5,
-    VS_ERR_CANCELLED = -6,
+    ES_OK            = 0,
+    ES_ERR_NOMEM     = -1,
+    ES_ERR_INVALID   = -2,
+    ES_ERR_IO        = -3,
+    ES_ERR_NOT_FOUND = -4,
+    ES_ERR_CORRUPT   = -5,
+    ES_ERR_CANCELLED = -6,
 } es_error;
 
 typedef struct es_str_list
@@ -38,6 +38,7 @@ typedef void (*es_progress_fn)(void *user, uint64_t done_bytes,
 int es_backup(const char* repo, const char* source, 
     es_progress_fn progress, void* user, volatile int* cancel,
     char out_snapshot_id[32]);
+
 #ifdef __cplusplus
 }
 #endif

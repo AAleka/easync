@@ -28,7 +28,7 @@ typedef struct es_manifest_entry {
     es_file_entry_t info;
     size_t          chunk_count;
     size_t          chunk_capacity;
-    char            (*ids)[VS_HASH_HEX_LEN + 1];
+    char            (*ids)[ES_HASH_HEX_LEN + 1];
 } es_manifest_entry_t;
 
 /*

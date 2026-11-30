@@ -17,13 +17,13 @@
       "name": "debug",
       "displayName": "Debug (CRT leak check)",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "VS_ASAN": "OFF" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "ES_ASAN": "OFF" }
     },
     {
       "name": "asan",
       "displayName": "Debug + AddressSanitizer",
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "VS_ASAN": "ON" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "ES_ASAN": "ON" }
     },
     {
       "name": "release",

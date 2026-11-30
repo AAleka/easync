@@ -9,10 +9,10 @@
 #include "hash.h"
 #include "util.h"
 
-int es_hash(const void* data, size_t n, char out_hex[VS_HASH_HEX_LEN + 1])
+int es_hash(const void* data, size_t n, char out_hex[ES_HASH_HEX_LEN + 1])
 {
     if ((!data && n) || !out_hex)
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
     
     blake3_hasher hasher;
     blake3_hasher_init(&hasher);
@@ -23,16 +23,16 @@ int es_hash(const void* data, size_t n, char out_hex[VS_HASH_HEX_LEN + 1])
 
     es_hex(digest, BLAKE3_OUT_LEN, out_hex);
 
-    return VS_OK;
+    return ES_OK;
 }
 
 static int fill_buffer(HANDLE h, uint8_t* buffer, DWORD* bytes_chunk)
 {
     *bytes_chunk = 0;
-    while (*bytes_chunk < VS_CHUNK_SIZE)
+    while (*bytes_chunk < ES_CHUNK_SIZE)
     {
         DWORD bytes_read = 0;
-        if (!ReadFile(h, buffer + *bytes_chunk, VS_CHUNK_SIZE - *bytes_chunk, &bytes_read, NULL))
+        if (!ReadFile(h, buffer + *bytes_chunk, ES_CHUNK_SIZE - *bytes_chunk, &bytes_read, NULL))
             return es_map_win_error(GetLastError());
 
         if (bytes_read == 0)
@@ -41,17 +41,17 @@ static int fill_buffer(HANDLE h, uint8_t* buffer, DWORD* bytes_chunk)
         *bytes_chunk += bytes_read;
     }
 
-    return VS_OK;
+    return ES_OK;
 }
 
 int es_chunk_file(const char* path, es_chunk_fn on_chunk, void* user)
 {
     if (!path || !on_chunk)
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
 
     wchar_t* wide_path = NULL;
     int rc = es_utf8_to_wide(path, &wide_path);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
         return rc;
     
     HANDLE h = CreateFileW(wide_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
@@ -63,24 +63,24 @@ int es_chunk_file(const char* path, es_chunk_fn on_chunk, void* user)
     free(wide_path);
 
     uint8_t* buffer = NULL;
-    if ((buffer = malloc(VS_CHUNK_SIZE)) == NULL)
+    if ((buffer = malloc(ES_CHUNK_SIZE)) == NULL)
     {
         CloseHandle(h);
-        return VS_ERR_NOMEM;
+        return ES_ERR_NOMEM;
     }
     
     while (1)
     {
         DWORD bytes_chunk = 0;
         rc = fill_buffer(h, buffer, &bytes_chunk);
-        if (rc != VS_OK || bytes_chunk == 0)
+        if (rc != ES_OK || bytes_chunk == 0)
             break;  // read error or EOF
 
         rc = on_chunk(user, buffer, bytes_chunk);
-        if (rc != VS_OK)
+        if (rc != ES_OK)
             break;
 
-        if (bytes_chunk < VS_CHUNK_SIZE)
+        if (bytes_chunk < ES_CHUNK_SIZE)
             break;  // short chunk can only be the last one
     }
 
