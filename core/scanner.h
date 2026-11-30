@@ -13,26 +13,26 @@ extern "C" {
 * int      is_dir;
 * char*    rel_path;
 */
-typedef struct vs_file_entry
+typedef struct es_file_entry
 {
     uint64_t size;
     uint64_t mtime;
     int      is_dir;
     char*    rel_path;  /* UTF-8, '/' separators, relative to root, owned (malloc'd) */
-} vs_file_entry_t;
+} es_file_entry_t;
 
-typedef struct vs_file_list
+typedef struct es_file_list
 {
     size_t           count;
     size_t           capacity;
-    vs_file_entry_t* items;
-} vs_file_list_t;
+    es_file_entry_t* items;
+} es_file_list_t;
 
-void vs_file_list_init(vs_file_list_t* list);
-int vs_file_list_push(vs_file_list_t* list, const vs_file_entry_t *f);
-void vs_file_list_free(vs_file_list_t* list);
+void es_file_list_init(es_file_list_t* list);
+int es_file_list_push(es_file_list_t* list, const es_file_entry_t *f);
+void es_file_list_free(es_file_list_t* list);
 
-int vs_scan(const char* root, vs_file_list_t* out);
+int es_scan(const char* root, es_file_list_t* out);
 
 #ifdef __cplusplus
 }

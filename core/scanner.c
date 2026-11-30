@@ -8,7 +8,7 @@
 #include "scanner.h"
 #include "util.h"
 
-void vs_file_list_init(vs_file_list_t* list)
+void es_file_list_init(es_file_list_t* list)
 {
     if (!list)
         return;
@@ -16,35 +16,35 @@ void vs_file_list_init(vs_file_list_t* list)
     memset(list, 0, sizeof(*list));
 }
 
-int vs_file_list_push(vs_file_list_t* list, const vs_file_entry_t *f)
+int es_file_list_push(es_file_list_t* list, const es_file_entry_t *f)
 {
     if (!list || !f || !f->rel_path)
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
     
     if (list->count == list->capacity)
     {
         size_t temp_capacity = list->capacity ? list->capacity * 2 : 8;
 
-        vs_file_entry_t* temp_items = realloc(list->items, temp_capacity * sizeof(*list->items));
+        es_file_entry_t* temp_items = realloc(list->items, temp_capacity * sizeof(*list->items));
         if (!temp_items)
-            return VS_ERR_NOMEM;
+            return ES_ERR_NOMEM;
         
         list->items = temp_items;
         list->capacity = temp_capacity;
     }
 
-    char* path_copy = vs_strdup(f->rel_path);
+    char* path_copy = es_strdup(f->rel_path);
     if (!path_copy)
-        return VS_ERR_NOMEM;
+        return ES_ERR_NOMEM;
 
     list->items[list->count] = *f;
     list->items[list->count].rel_path = path_copy;
     list->count++;
 
-    return VS_OK;
+    return ES_OK;
 }
 
-void vs_file_list_free(vs_file_list_t* list)
+void es_file_list_free(es_file_list_t* list)
 {
     if (!list)
         return;
@@ -60,45 +60,45 @@ void vs_file_list_free(vs_file_list_t* list)
 
 static int compare_entries(const void* a, const void* b)
 {
-    const vs_file_entry_t* ea = a;
-    const vs_file_entry_t* eb = b;
+    const es_file_entry_t* ea = a;
+    const es_file_entry_t* eb = b;
     return strcmp(ea->rel_path, eb->rel_path);
 }
 
-static int scan_dir(const char* abs, const char* rel, vs_file_list_t* list);
+static int scan_dir(const char* abs, const char* rel, es_file_list_t* list);
 
-static int scan_entry(const char* abs, const char* rel, const WIN32_FIND_DATAW* fd, vs_file_list_t* list)
+static int scan_entry(const char* abs, const char* rel, const WIN32_FIND_DATAW* fd, es_file_list_t* list)
 {
     if (wcscmp(fd->cFileName, L".") == 0 || wcscmp(fd->cFileName, L"..") == 0)
-        return VS_OK;
+        return ES_OK;
     if (fd->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-        return VS_OK;
+        return ES_OK;
 
     char* name = NULL;
     char* child_rel = NULL;
     char* child_abs = NULL;
     int rc;
 
-    rc = vs_wide_to_utf8(fd->cFileName, &name);
-    if (rc != VS_OK)
+    rc = es_wide_to_utf8(fd->cFileName, &name);
+    if (rc != ES_OK)
         goto cleanup;
 
-    rc = vs_path_join(rel, name, &child_rel);
-    if (rc != VS_OK)
+    rc = es_path_join(rel, name, &child_rel);
+    if (rc != ES_OK)
         goto cleanup;
 
-    rc = vs_path_join(abs, name, &child_abs);
-    if (rc != VS_OK)
+    rc = es_path_join(abs, name, &child_abs);
+    if (rc != ES_OK)
         goto cleanup;
 
-    vs_file_entry_t e;
+    es_file_entry_t e;
     e.rel_path = child_rel;
     e.is_dir   = (fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     e.size     = e.is_dir ? 0 : (uint64_t)fd->nFileSizeHigh << 32 | fd->nFileSizeLow;
     e.mtime    = (uint64_t)fd->ftLastWriteTime.dwHighDateTime << 32 | fd->ftLastWriteTime.dwLowDateTime;
 
-    rc = vs_file_list_push(list, &e);
-    if (rc == VS_OK && e.is_dir)
+    rc = es_file_list_push(list, &e);
+    if (rc == ES_OK && e.is_dir)
         rc = scan_dir(child_abs, child_rel, list);
 
 cleanup:
@@ -109,7 +109,7 @@ cleanup:
     return rc;
 }
 
-static int scan_dir(const char* abs, const char* rel, vs_file_list_t* list)
+static int scan_dir(const char* abs, const char* rel, es_file_list_t* list)
 {
     char* pattern = NULL;
     wchar_t* pattern_wide = NULL;
@@ -117,33 +117,33 @@ static int scan_dir(const char* abs, const char* rel, vs_file_list_t* list)
     WIN32_FIND_DATAW fd;
     HANDLE h = INVALID_HANDLE_VALUE;
 
-    rc = vs_path_join(abs, "*", &pattern);
-    if (rc != VS_OK)
+    rc = es_path_join(abs, "*", &pattern);
+    if (rc != ES_OK)
         goto cleanup;
 
-    rc = vs_utf8_to_wide(pattern, &pattern_wide);
-    if (rc != VS_OK)
+    rc = es_utf8_to_wide(pattern, &pattern_wide);
+    if (rc != ES_OK)
         goto cleanup;
     
     h = FindFirstFileW(pattern_wide, &fd);
     if (h == INVALID_HANDLE_VALUE)
     {
         if (GetLastError() == ERROR_FILE_NOT_FOUND)
-            rc = VS_OK;  // empty folder
+            rc = ES_OK;  // empty folder
         else
-            rc = vs_map_win_error(GetLastError());
+            rc = es_map_win_error(GetLastError());
         goto cleanup;
     }
 
     do
     {
         rc = scan_entry(abs, rel, &fd, list);
-        if (rc != VS_OK)
+        if (rc != ES_OK)
             goto cleanup;
     } while(FindNextFileW(h, &fd));
 
     if (GetLastError() != ERROR_NO_MORE_FILES)
-        rc = vs_map_win_error(GetLastError());
+        rc = es_map_win_error(GetLastError());
 
 cleanup:
     if (h != INVALID_HANDLE_VALUE)
@@ -155,18 +155,18 @@ cleanup:
     return rc;
 }
 
-int vs_scan(const char* root, vs_file_list_t* out)
+int es_scan(const char* root, es_file_list_t* out)
 {
     if (!root || !*root || !out)
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
 
-    vs_file_list_init(out);
+    es_file_list_init(out);
 
     wchar_t* root_wide = NULL;
-    int rc = vs_utf8_to_wide(root, &root_wide);
-    if (rc != VS_OK)
+    int rc = es_utf8_to_wide(root, &root_wide);
+    if (rc != ES_OK)
     {
-        vs_file_list_free(out);
+        es_file_list_free(out);
         return rc;
     }
     
@@ -175,24 +175,24 @@ int vs_scan(const char* root, vs_file_list_t* out)
     free(root_wide);
     if (attrs == INVALID_FILE_ATTRIBUTES)
     {
-        vs_file_list_free(out);
-        return vs_map_win_error(err);
+        es_file_list_free(out);
+        return es_map_win_error(err);
     }
 
     if (!(attrs & FILE_ATTRIBUTE_DIRECTORY))
     {
-        vs_file_list_free(out);
-        return VS_ERR_INVALID;  // it is a file
+        es_file_list_free(out);
+        return ES_ERR_INVALID;  // it is a file
     }
     
     rc = scan_dir(root, "", out);
-    if (rc != VS_OK)
+    if (rc != ES_OK)
     {
-        vs_file_list_free(out);
+        es_file_list_free(out);
         return rc;
     }
 
     qsort(out->items, out->count, sizeof(*out->items), compare_entries);
 
-    return VS_OK;
+    return ES_OK;
 }

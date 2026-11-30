@@ -24,34 +24,34 @@ extern "C" {
 * int      is_dir;
 * char*    rel_path;
 */
-typedef struct vs_manifest_entry {
-    vs_file_entry_t info;
+typedef struct es_manifest_entry {
+    es_file_entry_t info;
     size_t          chunk_count;
     size_t          chunk_capacity;
-    char            (*ids)[VS_HASH_HEX_LEN + 1];
-} vs_manifest_entry_t;
+    char            (*ids)[ES_HASH_HEX_LEN + 1];
+} es_manifest_entry_t;
 
 /*
 * size_t               count;
 * size_t               capacity;
-* vs_manifest_entry_t* items;
+* es_manifest_entry_t* items;
 * char*                source;
 * char                 created[17];
 */
-typedef struct vs_manifest {
+typedef struct es_manifest {
     size_t               count;
     size_t               capacity;
-    vs_manifest_entry_t* items;
+    es_manifest_entry_t* items;
     char*                source;
     char                 created[17];
-} vs_manifest_t;
+} es_manifest_t;
 
-int vs_manifest_create(const char* source, const char* created, vs_manifest_t** out);
-int vs_manifest_add_entry(vs_manifest_t* man, const vs_file_entry_t* info);
-int vs_manifest_add_chunk(vs_manifest_t* man, const char* id);
-int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out);
-int vs_manifest_serialize(const vs_manifest_t* man, void** data, size_t* size);
-void vs_manifest_free(vs_manifest_t* man);
+int es_manifest_create(const char* source, const char* created, es_manifest_t** out);
+int es_manifest_add_entry(es_manifest_t* man, const es_file_entry_t* info);
+int es_manifest_add_chunk(es_manifest_t* man, const char* id);
+int es_manifest_parse(const void* data, const size_t size, es_manifest_t** out);
+int es_manifest_serialize(const es_manifest_t* man, void** data, size_t* size);
+void es_manifest_free(es_manifest_t* man);
 
 #ifdef __cplusplus
 }

@@ -10,8 +10,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # default: ASan replaces the CRT debug heap, which disables the leak check in
 # tests, and MSVC ASan has no leak detection of its own.
 # MSVC refuses /RTC1 together with /fsanitize=address, so drop it when ASan is on.
-option(VS_ASAN "Build Debug with AddressSanitizer (MSVC)" OFF)
-if(MSVC AND VS_ASAN)
+option(ES_ASAN "Build Debug with AddressSanitizer (MSVC)" OFF)
+if(MSVC AND ES_ASAN)
     string(REPLACE "/RTC1" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
     string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
 endif()
@@ -60,13 +60,13 @@ target_include_directories(easync_tests PRIVATE
     core
 )
 target_compile_definitions(easync_tests PRIVATE
-    VS_TEST_DIR="${CMAKE_BINARY_DIR}/tests"
+    ES_TEST_DIR="${CMAKE_BINARY_DIR}/tests"
 )
 # Register every TEST(...) entry from test_main.c as its own ctest test, so
 # ctest reports pass/fail per test and `ctest -R <name>` runs just one.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tests/test_main.c)
-file(STRINGS tests/test_main.c VS_TEST_LINES REGEX "^[ \t]*TEST\\(test_[A-Za-z0-9_]+\\)")
-foreach(line ${VS_TEST_LINES})
+file(STRINGS tests/test_main.c ES_TEST_LINES REGEX "^[ \t]*TEST\\(test_[A-Za-z0-9_]+\\)")
+foreach(line ${ES_TEST_LINES})
     string(REGEX MATCH "test_[A-Za-z0-9_]+" name "${line}")
     add_test(NAME ${name} COMMAND easync_tests ${name})
 endforeach()
@@ -85,7 +85,7 @@ target_include_directories(easync_cli PRIVATE
 foreach(t easync_core easync_cli easync_tests)
     if(MSVC)
         target_compile_options(${t} PRIVATE /W4)
-        if(VS_ASAN)
+        if(ES_ASAN)
             target_compile_options(${t} PRIVATE $<$<CONFIG:Debug>:/fsanitize=address>)
         endif()
     else()
@@ -95,13 +95,13 @@ endforeach()
 
 # The ASan runtime DLL lives next to cl.exe, which is only on PATH inside the
 # VS developer shell. Copy it next to the executables so they run from anywhere.
-if(MSVC AND VS_ASAN)
-    get_filename_component(VS_MSVC_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
+if(MSVC AND ES_ASAN)
+    get_filename_component(ES_MSVC_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
     foreach(t easync_cli easync_tests)
         target_link_options(${t} PRIVATE $<$<CONFIG:Debug>:/INCREMENTAL:NO>)
         add_custom_command(TARGET ${t} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${VS_MSVC_BIN_DIR}/clang_rt.asan_dynamic-x86_64.dll"
+                    "${ES_MSVC_BIN_DIR}/clang_rt.asan_dynamic-x86_64.dll"
                     $<TARGET_FILE_DIR:${t}>
         )
     endforeach()

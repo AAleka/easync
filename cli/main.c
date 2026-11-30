@@ -34,7 +34,7 @@ int main(int argc, char** argv)
         }
         else if(strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0)
         {
-            printf("easync version %s\n", vs_version());
+            printf("easync version %s\n", es_version());
             return 0;
         }
 
@@ -147,11 +147,11 @@ static void get_size(const uint64_t size, char* buf, size_t buf_size)
 
 static int cmd_scan(const char* dir)
 {
-    vs_file_list_t list;
-    int rc = vs_scan(dir, &list);
-    if (rc != VS_OK)
+    es_file_list_t list;
+    int rc = es_scan(dir, &list);
+    if (rc != ES_OK)
     {
-        fprintf(stderr, "scan '%s': %s\n", dir, vs_strerr(rc));
+        fprintf(stderr, "scan '%s': %s\n", dir, es_strerr(rc));
         return 1;
     }
 
@@ -175,23 +175,23 @@ static int cmd_scan(const char* dir)
         printf("-");
     printf("\n");
 
-    vs_file_list_free(&list);
+    es_file_list_free(&list);
     
-    return VS_OK;
+    return ES_OK;
 }
 
 static int print_chunk(void* user, const void* data, size_t n)
 {
     if (!user || (!data && n))
-        return VS_ERR_INVALID;
+        return ES_ERR_INVALID;
 
     size_t* counter = user;
 
-    char out_hex[VS_HASH_HEX_LEN + 1];
-    int rc = VS_OK;
+    char out_hex[ES_HASH_HEX_LEN + 1];
+    int rc = ES_OK;
 
-    rc = vs_hash(data, n, out_hex);
-    if (rc != VS_OK)
+    rc = es_hash(data, n, out_hex);
+    if (rc != ES_OK)
         return rc;
     
     printf("%zu %zu %s\n", *counter, n, out_hex);
@@ -203,12 +203,12 @@ static int print_chunk(void* user, const void* data, size_t n)
 static int cmd_hash(const char* path)
 {
     size_t chunk_counter = 0;
-    int rc = VS_OK;
+    int rc = ES_OK;
 
-    rc = vs_chunk_file(path, print_chunk, &chunk_counter);
-    if (rc != VS_OK)
+    rc = es_chunk_file(path, print_chunk, &chunk_counter);
+    if (rc != ES_OK)
     {
-        fprintf(stderr, "hash '%s': %s\n", path, vs_strerr(rc));
+        fprintf(stderr, "hash '%s': %s\n", path, es_strerr(rc));
         return 1;
     }
 
@@ -220,12 +220,12 @@ static int cmd_hash(const char* path)
 
 static int cmd_init_local(const char* path)
 {
-    int rc = VS_OK;
+    int rc = ES_OK;
 
-    rc = vs_local_init(path);
-    if (rc != VS_OK)
+    rc = es_local_init(path);
+    if (rc != ES_OK)
     {
-        fprintf(stderr, "init failed: %s\n", vs_strerr(rc));
+        fprintf(stderr, "init failed: %s\n", es_strerr(rc));
         return 1;
     }
 
@@ -248,14 +248,14 @@ static void print_progress(void* user, uint64_t done_bytes,
 
 static int cmd_backup(const char* source, const char* repo)
 {
-    int rc = VS_OK;
+    int rc = ES_OK;
     char id[32];
 
-    rc = vs_backup(repo, source, print_progress, NULL, NULL, id);
+    rc = es_backup(repo, source, print_progress, NULL, NULL, id);
     printf("\n");
-    if (rc != VS_OK)
+    if (rc != ES_OK)
     {
-        fprintf(stderr, "backup failed: %s\n", vs_strerr(rc));
+        fprintf(stderr, "backup failed: %s\n", es_strerr(rc));
         return 1;
     }
 
