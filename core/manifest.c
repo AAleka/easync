@@ -214,6 +214,11 @@ int vs_manifest_create(const char* source, const char* created, vs_manifest_t** 
         goto cleanup;
     }
 
+    /* manifests always use '/' separators */
+    for (char* p = m->source; *p; ++p)
+        if (*p == '\\')
+            *p = '/';
+
     memcpy(m->created, created, sizeof(m->created));
 
     *out = m;

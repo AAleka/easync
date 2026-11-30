@@ -2,6 +2,7 @@
 #define VAULTSYNC_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,11 @@ void vs_str_list_init(vs_str_list_t* list);
 int vs_str_list_push(vs_str_list_t* list, const char *s);
 void vs_str_list_free(vs_str_list_t* list);
 
+typedef void (*vs_progress_fn)(void *user, uint64_t done_bytes, 
+    uint64_t total_bytes, const char* current_path);
+int vs_backup(const char* repo, const char* source, 
+    vs_progress_fn progress, void* user, volatile int* cancel,
+    char out_snapshot_id[32]);
 #ifdef __cplusplus
 }
 #endif

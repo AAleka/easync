@@ -1262,6 +1262,13 @@ static void test_vs_manifest_create(void)
     vs_manifest_free(man);
     vs_manifest_free(NULL);
 
+    /* Windows separators are stored as '/' */
+    man = NULL;
+    CHECK(vs_manifest_create("C:\\Users\\me\\Photos", MAN_CREATED, &man) == VS_OK);
+    if (man)
+        CHECK_STR_EQ(man->source, MAN_SOURCE);
+    vs_manifest_free(man);
+
     /* invalid input: error, *out stays NULL */
     man = NULL;
     CHECK(vs_manifest_create(MAN_SOURCE, "2026", &man) == VS_ERR_INVALID);
@@ -1649,6 +1656,254 @@ static void test_vs_manifest_parse_flip(void)
     CHECK(corrupt > ok);
 }
 
+static void test_nested_source_repo(void)
+{
+    int inside;
+    CHECK(path_is_inside("C:\\Documents\\important", "C:\\Backups\\", &inside) == VS_OK);
+    CHECK(inside == 0);
+
+    CHECK(path_is_inside("C:\\Documents\\important", "C:\\Documents", &inside) == VS_OK);
+    CHECK(inside == 1);
+
+    CHECK(path_is_inside("C:\\Documents\\important", "C:\\Documents\\", &inside) == VS_OK);
+    CHECK(inside == 1);
+
+    CHECK(path_is_inside("C:\\Documents\\important", "C:\\documents", &inside) == VS_OK);
+    CHECK(inside == 1);
+
+    CHECK(path_is_inside("C:\\Documents2", "C:\\Documents", &inside) == VS_OK);
+    CHECK(inside == 0);
+
+    CHECK(path_is_inside("C:\\Documents", "C:\\Documents", &inside) == VS_OK);
+    CHECK(inside == 1);
+
+    CHECK(path_is_inside("C:\\Other", "C:\\Docs1", &inside) == VS_OK);
+    CHECK(inside == 0);
+}
+
+/* Number of regular files below root/rel, or (size_t)-1 if it can't be scanned. */
+static size_t count_files(const char* root, const char* rel)
+{
+    char* path = NULL;
+    vs_file_list_t list;
+    size_t count = (size_t)-1;
+
+    if (vs_path_join(root, rel, &path) == VS_OK && vs_scan(path, &list) == VS_OK)
+    {
+        count = 0;
+        for (size_t i = 0; i < list.count; ++i)
+            if (!list.items[i].is_dir)
+                count++;
+        vs_file_list_free(&list);
+    }
+    free(path);
+    return count;
+}
+
+/* Source tree used by the backup tests. Distinct chunks:
+   "xxxxx" (a.txt and dup.txt share it), "xxx", and 3 from big.bin = 5. */
+#define BACKUP_ENTRIES 7
+#define BACKUP_OBJECTS 5
+#define BACKUP_BIG     (2u * 1024u * 1024u + 512u * 1024u)  /* 2.5 MiB -> 3 chunks */
+#define BACKUP_TOTAL   (5u + 5u + 3u + 0u + BACKUP_BIG)
+
+static int make_backup_source(const char* src)
+{
+    char* big = NULL;
+    int ok = make_dir(src, "")
+          && make_dir(src, "emptydir")
+          && make_dir(src, "sub")
+          && make_file(src, "sub/a.txt", 5)
+          && make_file(src, "dup.txt", 5)
+          && make_file(src, "b.txt", 3)
+          && make_file(src, "empty.txt", 0)
+          && vs_path_join(src, "big.bin", &big) == VS_OK
+          && make_pattern_file(big, BACKUP_BIG);
+    free(big);
+    return ok;
+}
+
+typedef struct {
+    int           calls;
+    uint64_t      last_done;
+    uint64_t      last_total;
+    volatile int* cancel_on_first;  /* if set, progress sets it on its first call */
+} progress_rec;
+
+static void record_progress(void* user, uint64_t done, uint64_t total, const char* path)
+{
+    progress_rec* r = user;
+    CHECK(path != NULL);
+    CHECK(done >= r->last_done);
+    r->calls++;
+    r->last_done = done;
+    r->last_total = total;
+    if (r->cancel_on_first)
+        *r->cancel_on_first = 1;
+}
+
+/* Snapshot ids in the repo, sorted. 0 on failure (already CHECKed). */
+static int list_repo_snapshots(const char* repo, vs_str_list_t* out)
+{
+    vs_storage_t s;
+    int rc = vs_local_open(repo, &s);
+    CHECK(rc == VS_OK);
+    if (rc != VS_OK)
+        return 0;
+    rc = s.list_snapshots(s.ctx, out);
+    CHECK(rc == VS_OK);
+    s.close(s.ctx);
+    return rc == VS_OK;
+}
+
+static void test_vs_backup(void)
+{
+    const char* root = VS_TEST_DIR "/test_vs_backup";
+    const char* src  = VS_TEST_DIR "/test_vs_backup/src";
+    const char* repo = VS_TEST_DIR "/test_vs_backup/repo";
+
+    remove_tree(root);
+    CHECK(make_dir(VS_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(vs_local_init(repo) == VS_OK);
+
+    /* first backup stores every distinct chunk once, progress reaches the total */
+    char id1[32] = {0};
+    progress_rec rec = {0};
+    CHECK(vs_backup(repo, src, record_progress, &rec, NULL, id1) == VS_OK);
+    CHECK(strlen(id1) == 16);
+    CHECK(validate_snapshot_id(id1) == VS_OK);
+    CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
+    CHECK(count_entries(repo, "tmp") == 0);
+    CHECK(rec.calls == 3 + 3);  /* a.txt, dup.txt, b.txt + 3 big.bin chunks */
+    CHECK(rec.last_done == BACKUP_TOTAL);
+    CHECK(rec.last_total == BACKUP_TOTAL);
+
+    /* the snapshot is a parseable manifest of the whole tree */
+    vs_storage_t s;
+    void* data = NULL;
+    size_t size = 0;
+    vs_manifest_t* man = NULL;
+    CHECK(vs_local_open(repo, &s) == VS_OK);
+    CHECK(s.get_snapshot(s.ctx, id1, &data, &size) == VS_OK);
+    s.close(s.ctx);
+    CHECK(vs_manifest_parse(data, size, &man) == VS_OK);
+    free(data);
+    if (man)
+    {
+        CHECK(man->count == BACKUP_ENTRIES);
+        CHECK_STR_EQ(man->created, id1);
+        for (size_t i = 0; i < man->count; ++i)
+        {
+            const vs_manifest_entry_t* e = &man->items[i];
+            if (strcmp(e->info.rel_path, "big.bin") == 0)
+                CHECK(e->chunk_count == 3);
+            else if (strcmp(e->info.rel_path, "empty.txt") == 0 || e->info.is_dir)
+                CHECK(e->chunk_count == 0);
+            else
+                CHECK(e->chunk_count == 1);
+        }
+        vs_manifest_free(man);
+    }
+
+    /* second backup of the unchanged tree: 0 new objects, one more snapshot.
+       Ids have 1 s resolution, so wait to get a distinct one. */
+    Sleep(1100);
+    char id2[32] = {0};
+    CHECK(vs_backup(repo, src, NULL, NULL, NULL, id2) == VS_OK);
+    CHECK(strcmp(id1, id2) < 0);
+    CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
+    CHECK(count_entries(repo, "tmp") == 0);
+
+    vs_str_list_t list;
+    if (list_repo_snapshots(repo, &list))
+    {
+        CHECK(list.count == 2);
+        if (list.count == 2)
+        {
+            CHECK_STR_EQ(list.items[0], id1);
+            CHECK_STR_EQ(list.items[1], id2);
+        }
+        vs_str_list_free(&list);
+    }
+
+    remove_tree(root);
+}
+
+static void test_vs_backup_cancel(void)
+{
+    const char* root = VS_TEST_DIR "/test_vs_backup_cancel";
+    const char* src  = VS_TEST_DIR "/test_vs_backup_cancel/src";
+    const char* repo = VS_TEST_DIR "/test_vs_backup_cancel/repo";
+
+    remove_tree(root);
+    CHECK(make_dir(VS_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(vs_local_init(repo) == VS_OK);
+
+    /* cancelled before start: nothing stored at all */
+    char id[32] = {0};
+    volatile int cancel = 1;
+    CHECK(vs_backup(repo, src, NULL, NULL, &cancel, id) == VS_ERR_CANCELLED);
+    CHECK(count_files(repo, "objects") == 0);
+    CHECK(count_entries(repo, "snapshots") == 0);
+
+    /* cancelled after the first chunk: stops early, still no snapshot */
+    cancel = 0;
+    progress_rec rec = {0};
+    rec.cancel_on_first = &cancel;
+    CHECK(vs_backup(repo, src, record_progress, &rec, &cancel, id) == VS_ERR_CANCELLED);
+    CHECK(rec.calls == 1);
+    CHECK(count_files(repo, "objects") == 1);
+    CHECK(count_entries(repo, "snapshots") == 0);
+    CHECK(count_entries(repo, "tmp") == 0);
+
+    /* not cancelled: a normal backup still works on the same repo */
+    cancel = 0;
+    CHECK(vs_backup(repo, src, NULL, NULL, &cancel, id) == VS_OK);
+    CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
+    CHECK(count_entries(repo, "snapshots") == 1);
+
+    remove_tree(root);
+}
+
+static void test_vs_backup_invalid(void)
+{
+    const char* root = VS_TEST_DIR "/test_vs_backup_invalid";
+    const char* src  = VS_TEST_DIR "/test_vs_backup_invalid/src";
+    const char* repo = VS_TEST_DIR "/test_vs_backup_invalid/repo";
+    char id[32] = {0};
+
+    remove_tree(root);
+    CHECK(make_dir(VS_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(vs_local_init(repo) == VS_OK);
+
+    /* repo inside source (or equal to it) is refused before anything is written */
+    CHECK(vs_local_init(VS_TEST_DIR "/test_vs_backup_invalid/src/repo") == VS_OK);
+    CHECK(vs_backup(VS_TEST_DIR "/test_vs_backup_invalid/src/repo", src,
+        NULL, NULL, NULL, id) == VS_ERR_INVALID);
+    CHECK(count_entries(src, "repo/snapshots") == 0);
+    CHECK(vs_backup(src, src, NULL, NULL, NULL, id) == VS_ERR_INVALID);
+
+    /* missing source, missing or uninitialized repo */
+    CHECK(vs_backup(repo, VS_TEST_DIR "/test_vs_backup_invalid/nope",
+        NULL, NULL, NULL, id) == VS_ERR_NOT_FOUND);
+    CHECK(count_entries(repo, "snapshots") == 0);
+    CHECK(vs_backup(VS_TEST_DIR "/test_vs_backup_invalid/nope", src,
+        NULL, NULL, NULL, id) != VS_OK);
+    CHECK(vs_backup(src, repo, NULL, NULL, NULL, id) != VS_OK);  /* src has no repository.meta */
+
+    CHECK(vs_backup(NULL, src, NULL, NULL, NULL, id) == VS_ERR_INVALID);
+    CHECK(vs_backup(repo, NULL, NULL, NULL, NULL, id) == VS_ERR_INVALID);
+    CHECK(vs_backup(repo, src, NULL, NULL, NULL, NULL) == VS_ERR_INVALID);
+
+    remove_tree(root);
+}
+
 int main(int argc, char** argv)
 {
 #ifdef VS_CRT_DEBUG
@@ -1704,6 +1959,10 @@ int main(int argc, char** argv)
         TEST(test_vs_manifest_roundtrip),
         TEST(test_vs_manifest_parse_corrupt),
         TEST(test_vs_manifest_parse_flip),
+        TEST(test_nested_source_repo),
+        TEST(test_vs_backup),
+        TEST(test_vs_backup_cancel),
+        TEST(test_vs_backup_invalid),
     };
     /* No argument: run every test. One argument: run only the test with that
        name (ctest registers each test this way, see CMakeLists.txt). */

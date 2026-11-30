@@ -31,6 +31,13 @@ typedef struct vs_manifest_entry {
     char            (*ids)[VS_HASH_HEX_LEN + 1];
 } vs_manifest_entry_t;
 
+/*
+* size_t               count;
+* size_t               capacity;
+* vs_manifest_entry_t* items;
+* char*                source;
+* char                 created[17];
+*/
 typedef struct vs_manifest {
     size_t               count;
     size_t               capacity;
