@@ -5,7 +5,7 @@
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>
 
-#include <vaultsync/vaultsync.h>
+#include <easync/easync.h>
 #include "scanner.h"
 #include "hash.h"
 #include "storage.h"
@@ -30,7 +30,7 @@ int main(int argc, char** argv)
         }
         else if(strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0)
         {
-            printf("vaultsync version %s\n", vs_version());
+            printf("easync version %s\n", vs_version());
             return 0;
         }
 

@@ -3,7 +3,7 @@
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>
 
-#include <vaultsync/vaultsync.h>
+#include <easync/easync.h>
 
 #include "blake3.h"
 #include "hash.h"

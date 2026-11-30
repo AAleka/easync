@@ -4,7 +4,7 @@
 #include <stdarg.h>
 #include <inttypes.h>
 
-#include "vaultsync/vaultsync.h"
+#include "easync/easync.h"
 #include "manifest.h"
 #include "util.h"
 
@@ -337,7 +337,7 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
     if (rc != VS_OK)
         goto cleanup;
 
-    if (strcmp(line, "vaultsync-manifest 1") != 0)
+    if (strcmp(line, "easync-manifest 1") != 0)
     {
         rc = VS_ERR_CORRUPT;
         goto cleanup;
@@ -523,7 +523,7 @@ int vs_manifest_serialize(const vs_manifest_t* man, void** data, size_t* size)
     strbuf_t sb = {0};
     int rc = VS_OK;
 
-    rc = append_fmt(&sb, "vaultsync-manifest 1\n");
+    rc = append_fmt(&sb, "easync-manifest 1\n");
     if (rc != VS_OK)
         goto cleanup;
 

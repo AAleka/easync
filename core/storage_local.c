@@ -11,7 +11,7 @@
 #include "scanner.h"
 
 #define TMP_FILENAME_SIZE 64
-#define VS_REPO_META "vaultsync-repo 1\n"
+#define VS_REPO_META "easync-repo 1\n"
 
 typedef struct local_ctx {
     char* objects_dir;
