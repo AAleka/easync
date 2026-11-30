@@ -1,4 +1,4 @@
-#include <vaultsync/vaultsync.h>
+#include <easync/easync.h>
 
 const char* vs_version(void)
 {

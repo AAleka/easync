@@ -1,7 +1,7 @@
 #ifndef STORAGE_H
 #define STORAGE_H
 
-#include "vaultsync/vaultsync.h"
+#include "easync/easync.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -5,7 +5,7 @@
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>
 
-#include <vaultsync/vaultsync.h>
+#include <easync/easync.h>
 #include "util.h"
 #include "scanner.h"
 #include "hash.h"
@@ -828,7 +828,7 @@ static void test_vs_chunk_file(void)
     remove_tree(root);
 }
 
-#define REPO_META "vaultsync-repo 1\n"
+#define REPO_META "easync-repo 1\n"
 
 /* 1 if the file at root/rel holds exactly n bytes equal to data. */
 static int file_equals(const char* root, const char* rel, const void* data, size_t n)
@@ -1389,7 +1389,7 @@ static void test_vs_manifest_add_chunk(void)
 static void test_vs_manifest_serialize(void)
 {
     const char* expected = 
-        "vaultsync-manifest 1\n"
+        "easync-manifest 1\n"
         "source C:/Users/me/Photos\n"
         "created 20261126T205617Z\n"
         "dir 5435345 342345 Holiday\n"
@@ -1428,7 +1428,7 @@ static void test_vs_manifest_serialize(void)
 static void test_manifest_parse(void)
 {
     const char* serialized = 
-        "vaultsync-manifest 1\n"
+        "easync-manifest 1\n"
         "source C:/Users/me/Photos\n"
         "created 20261126T205617Z\n"
         "dir 5435345 342345 Holiday\n"
@@ -1471,7 +1471,7 @@ static void test_manifest_parse(void)
 static void test_vs_manifest_roundtrip(void)
 {
     const char* expected =
-        "vaultsync-manifest 1\n"
+        "easync-manifest 1\n"
         "source C:/Users/me/Photos\n"
         "created 20261126T205617Z\n"
         "dir 0 0 Holiday\n"
@@ -1522,7 +1522,7 @@ static void test_vs_manifest_roundtrip(void)
 static void test_vs_manifest_parse_corrupt(void)
 {
     const char* valid =
-        "vaultsync-manifest 1\n"
+        "easync-manifest 1\n"
         "source C:/src\n"
         "created 20261126T205617Z\n"
         "dir 0 0 d\n"
@@ -1531,13 +1531,13 @@ static void test_vs_manifest_parse_corrupt(void)
         "chunk 2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213\n"
         "end 2\n";
 
-#define MAN_HEAD "vaultsync-manifest 1\nsource C:/src\ncreated 20261126T205617Z\n"
+#define MAN_HEAD "easync-manifest 1\nsource C:/src\ncreated 20261126T205617Z\n"
 #define MAN_ID   "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
 
     const char* bad[] = {
-        "vaultsync-manifest 2\nsource C:/src\ncreated 20261126T205617Z\nend 0\n",   /* version */
-        "vaultsync-manifest 1\r\nsource C:/src\r\ncreated 20261126T205617Z\r\nend 0\r\n", /* CRLF */
-        "vaultsync-manifest 1\ncreated 20261126T205617Z\nsource C:/src\nend 0\n",   /* header order */
+        "easync-manifest 2\nsource C:/src\ncreated 20261126T205617Z\nend 0\n",   /* version */
+        "easync-manifest 1\r\nsource C:/src\r\ncreated 20261126T205617Z\r\nend 0\r\n", /* CRLF */
+        "easync-manifest 1\ncreated 20261126T205617Z\nsource C:/src\nend 0\n",   /* header order */
         MAN_HEAD "dir 5x0 0 d\nend 1\n",                        /* garbage in number */
         MAN_HEAD "dir 0  0 d\nend 1\n",                         /* double space */
         MAN_HEAD "dir -1 0 d\nend 1\n",                         /* negative */
@@ -1602,7 +1602,7 @@ static void test_vs_manifest_parse_corrupt(void)
 static void test_vs_manifest_parse_flip(void)
 {
     const char* valid =
-        "vaultsync-manifest 1\n"
+        "easync-manifest 1\n"
         "source C:/src\n"
         "created 20261126T205617Z\n"
         "dir 0 0 d\n"

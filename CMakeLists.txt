@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(vaultsync)
+project(easync)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -34,32 +34,32 @@ target_compile_definitions(blake3 PRIVATE
 )
 
 # core library
-add_library(vaultsync_core STATIC 
-    core/vaultsync.c
+add_library(easync_core STATIC 
+    core/easync.c
     core/util.c
     core/scanner.c
     core/hash.c
     core/storage_local.c
     core/manifest.c
 )
-target_include_directories(vaultsync_core PUBLIC 
+target_include_directories(easync_core PUBLIC 
     core/include
 )
-target_link_libraries(vaultsync_core PRIVATE
+target_link_libraries(easync_core PRIVATE
     blake3
 )
 
 # tests
-add_executable(vaultsync_tests
+add_executable(easync_tests
     tests/test_main.c
 )
-target_link_libraries(vaultsync_tests PRIVATE
-    vaultsync_core
+target_link_libraries(easync_tests PRIVATE
+    easync_core
 )
-target_include_directories(vaultsync_tests PRIVATE
+target_include_directories(easync_tests PRIVATE
     core
 )
-target_compile_definitions(vaultsync_tests PRIVATE
+target_compile_definitions(easync_tests PRIVATE
     VS_TEST_DIR="${CMAKE_BINARY_DIR}/tests"
 )
 # Register every TEST(...) entry from test_main.c as its own ctest test, so
@@ -68,21 +68,21 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tests/test_main.c
 file(STRINGS tests/test_main.c VS_TEST_LINES REGEX "^[ \t]*TEST\\(test_[A-Za-z0-9_]+\\)")
 foreach(line ${VS_TEST_LINES})
     string(REGEX MATCH "test_[A-Za-z0-9_]+" name "${line}")
-    add_test(NAME ${name} COMMAND vaultsync_tests ${name})
+    add_test(NAME ${name} COMMAND easync_tests ${name})
 endforeach()
 
 # CLI
-add_executable(vaultsync_cli 
+add_executable(easync_cli 
     cli/main.c
 )
-target_link_libraries(vaultsync_cli PRIVATE 
-    vaultsync_core
+target_link_libraries(easync_cli PRIVATE 
+    easync_core
 )
-target_include_directories(vaultsync_cli PRIVATE
+target_include_directories(easync_cli PRIVATE
     core
 )
 
-foreach(t vaultsync_core vaultsync_cli vaultsync_tests)
+foreach(t easync_core easync_cli easync_tests)
     if(MSVC)
         target_compile_options(${t} PRIVATE /W4)
         if(VS_ASAN)
@@ -97,7 +97,7 @@ endforeach()
 # VS developer shell. Copy it next to the executables so they run from anywhere.
 if(MSVC AND VS_ASAN)
     get_filename_component(VS_MSVC_BIN_DIR "${CMAKE_C_COMPILER}" DIRECTORY)
-    foreach(t vaultsync_cli vaultsync_tests)
+    foreach(t easync_cli easync_tests)
         target_link_options(${t} PRIVATE $<$<CONFIG:Debug>:/INCREMENTAL:NO>)
         add_custom_command(TARGET ${t} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different

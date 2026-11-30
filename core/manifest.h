@@ -2,7 +2,7 @@
 #define MANIFEST_H
 
 /*
-vaultsync-manifest 1\n
+easync-manifest 1\n
 source <rest of line>\n
 created <16 chars>\n
 dir <size> <mtime> <path>\n
