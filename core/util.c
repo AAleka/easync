@@ -9,7 +9,7 @@
 #include "util.h"
 #include "hash.h"
 
-char* vs_strdup(const char* s)
+char* es_strdup(const char* s)
 {
     if (!s)
         return NULL;
@@ -27,7 +27,7 @@ char* vs_strdup(const char* s)
     return copy;
 }
 
-void vs_str_list_init(vs_str_list_t* list)
+void es_str_list_init(es_str_list_t* list)
 {
     if (!list)
         return;
@@ -35,7 +35,7 @@ void vs_str_list_init(vs_str_list_t* list)
     memset(list, 0, sizeof(*list));
 }
 
-int vs_str_list_push(vs_str_list_t* list, const char *s)
+int es_str_list_push(es_str_list_t* list, const char *s)
 {
     if (!list || !s)
         return VS_ERR_INVALID;
@@ -52,7 +52,7 @@ int vs_str_list_push(vs_str_list_t* list, const char *s)
         list->capacity = temp_capacity;
     }
 
-    char* str_copy = vs_strdup(s);
+    char* str_copy = es_strdup(s);
     if (!str_copy)
         return VS_ERR_NOMEM;
     
@@ -61,7 +61,7 @@ int vs_str_list_push(vs_str_list_t* list, const char *s)
     return VS_OK;
 }
 
-void vs_str_list_free(vs_str_list_t* list)
+void es_str_list_free(es_str_list_t* list)
 {
     if (!list)
         return;
@@ -73,7 +73,7 @@ void vs_str_list_free(vs_str_list_t* list)
     memset(list, 0, sizeof(*list));
 }
 
-int vs_utf8_to_wide(const char* s, wchar_t** out)
+int es_utf8_to_wide(const char* s, wchar_t** out)
 {
     if (!s || !out)
         return VS_ERR_INVALID;
@@ -98,7 +98,7 @@ int vs_utf8_to_wide(const char* s, wchar_t** out)
     return VS_OK;
 }
 
-int vs_wide_to_utf8(const wchar_t* s, char** out)
+int es_wide_to_utf8(const wchar_t* s, char** out)
 {
     if (!s || !out)
         return VS_ERR_INVALID;
@@ -123,7 +123,7 @@ int vs_wide_to_utf8(const wchar_t* s, char** out)
     return VS_OK;
 }
 
-int vs_path_join(const char* a, const char* b, char** out)
+int es_path_join(const char* a, const char* b, char** out)
 {
     if (!a || !b || !out)
         return VS_ERR_INVALID;
@@ -152,7 +152,7 @@ int vs_path_join(const char* a, const char* b, char** out)
     return VS_OK;
 }
 
-void vs_hex(const uint8_t* bytes, size_t n, char* out)
+void es_hex(const uint8_t* bytes, size_t n, char* out)
 {
     if (!bytes || !out)
         return;
@@ -167,7 +167,7 @@ void vs_hex(const uint8_t* bytes, size_t n, char* out)
     out[2*n] = '\0';
 }
 
-int vs_map_win_error(unsigned long err)
+int es_map_win_error(unsigned long err)
 {
     switch (err)
     {
@@ -232,18 +232,18 @@ int path_is_inside(const char* child, const char* parent, int* inside)
     wchar_t child_w_full[MAX_PATH], parent_w_full[MAX_PATH];
     DWORD len = 0;
 
-    rc = vs_utf8_to_wide(child, &child_w);
+    rc = es_utf8_to_wide(child, &child_w);
     if (rc != VS_OK)
         goto cleanup;
 
-    rc = vs_utf8_to_wide(parent, &parent_w);
+    rc = es_utf8_to_wide(parent, &parent_w);
     if (rc != VS_OK)
         goto cleanup;
 
     len = GetFullPathNameW(child_w, MAX_PATH, child_w_full, NULL);
     if (len == 0)
     {
-        rc = vs_map_win_error(GetLastError());
+        rc = es_map_win_error(GetLastError());
         goto cleanup;
     }
 
@@ -256,7 +256,7 @@ int path_is_inside(const char* child, const char* parent, int* inside)
     len = GetFullPathNameW(parent_w, MAX_PATH, parent_w_full, NULL);
     if (len == 0)
     {
-        rc = vs_map_win_error(GetLastError());
+        rc = es_map_win_error(GetLastError());
         goto cleanup;
     }
 

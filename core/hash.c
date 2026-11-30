@@ -9,7 +9,7 @@
 #include "hash.h"
 #include "util.h"
 
-int vs_hash(const void* data, size_t n, char out_hex[VS_HASH_HEX_LEN + 1])
+int es_hash(const void* data, size_t n, char out_hex[VS_HASH_HEX_LEN + 1])
 {
     if ((!data && n) || !out_hex)
         return VS_ERR_INVALID;
@@ -21,7 +21,7 @@ int vs_hash(const void* data, size_t n, char out_hex[VS_HASH_HEX_LEN + 1])
     uint8_t digest[BLAKE3_OUT_LEN];
     blake3_hasher_finalize(&hasher, digest, BLAKE3_OUT_LEN);
 
-    vs_hex(digest, BLAKE3_OUT_LEN, out_hex);
+    es_hex(digest, BLAKE3_OUT_LEN, out_hex);
 
     return VS_OK;
 }
@@ -33,7 +33,7 @@ static int fill_buffer(HANDLE h, uint8_t* buffer, DWORD* bytes_chunk)
     {
         DWORD bytes_read = 0;
         if (!ReadFile(h, buffer + *bytes_chunk, VS_CHUNK_SIZE - *bytes_chunk, &bytes_read, NULL))
-            return vs_map_win_error(GetLastError());
+            return es_map_win_error(GetLastError());
 
         if (bytes_read == 0)
             break;  // EOF
@@ -44,13 +44,13 @@ static int fill_buffer(HANDLE h, uint8_t* buffer, DWORD* bytes_chunk)
     return VS_OK;
 }
 
-int vs_chunk_file(const char* path, vs_chunk_fn on_chunk, void* user)
+int es_chunk_file(const char* path, es_chunk_fn on_chunk, void* user)
 {
     if (!path || !on_chunk)
         return VS_ERR_INVALID;
 
     wchar_t* wide_path = NULL;
-    int rc = vs_utf8_to_wide(path, &wide_path);
+    int rc = es_utf8_to_wide(path, &wide_path);
     if (rc != VS_OK)
         return rc;
     
@@ -58,7 +58,7 @@ int vs_chunk_file(const char* path, vs_chunk_fn on_chunk, void* user)
     if (h == INVALID_HANDLE_VALUE)
     {
         free(wide_path);
-        return vs_map_win_error(GetLastError());
+        return es_map_win_error(GetLastError());
     }
     free(wide_path);
 

@@ -17,26 +17,26 @@ typedef enum
     VS_ERR_NOT_FOUND = -4,
     VS_ERR_CORRUPT   = -5,
     VS_ERR_CANCELLED = -6,
-} vs_error;
+} es_error;
 
-typedef struct vs_str_list
+typedef struct es_str_list
 {
     size_t count;
     size_t capacity;
     char** items;
-} vs_str_list_t;
+} es_str_list_t;
 
-const char* vs_version(void);
-const char* vs_strerr(int err);
+const char* es_version(void);
+const char* es_strerr(int err);
 
-void vs_str_list_init(vs_str_list_t* list);
-int vs_str_list_push(vs_str_list_t* list, const char *s);
-void vs_str_list_free(vs_str_list_t* list);
+void es_str_list_init(es_str_list_t* list);
+int es_str_list_push(es_str_list_t* list, const char *s);
+void es_str_list_free(es_str_list_t* list);
 
-typedef void (*vs_progress_fn)(void *user, uint64_t done_bytes, 
+typedef void (*es_progress_fn)(void *user, uint64_t done_bytes, 
     uint64_t total_bytes, const char* current_path);
-int vs_backup(const char* repo, const char* source, 
-    vs_progress_fn progress, void* user, volatile int* cancel,
+int es_backup(const char* repo, const char* source, 
+    es_progress_fn progress, void* user, volatile int* cancel,
     char out_snapshot_id[32]);
 #ifdef __cplusplus
 }

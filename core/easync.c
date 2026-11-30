@@ -13,9 +13,9 @@
 #include "manifest.h"
 
 typedef struct {
-    vs_storage_t*   st;
-    vs_manifest_t*  man;
-    vs_progress_fn  progress;  /* caller's fn, may be NULL */
+    es_storage_t*   st;
+    es_manifest_t*  man;
+    es_progress_fn  progress;  /* caller's fn, may be NULL */
     void*           user;      /* caller's pointer, passed back to progress */
     volatile int*   cancel;    /* caller's flag, may be NULL */
     uint64_t        done, total, new_objects;
@@ -23,7 +23,7 @@ typedef struct {
 } backup_ctx;
 
 
-const char* vs_version(void)
+const char* es_version(void)
 {
     return "0.1.0";
 }
@@ -40,7 +40,7 @@ static int backup_chunk(void* user, const void* data, size_t n)
     if (ctx->cancel && *ctx->cancel)
         return VS_ERR_CANCELLED;
 
-    rc = vs_hash(data, n, out_hex);
+    rc = es_hash(data, n, out_hex);
     if (rc != VS_OK)
         return rc;
 
@@ -55,7 +55,7 @@ static int backup_chunk(void* user, const void* data, size_t n)
         ctx->new_objects++;
     }
 
-    rc = vs_manifest_add_chunk(ctx->man, out_hex);
+    rc = es_manifest_add_chunk(ctx->man, out_hex);
     if (rc != VS_OK)
         return rc;
 
@@ -66,7 +66,7 @@ static int backup_chunk(void* user, const void* data, size_t n)
     return rc;
 }
 
-const char* vs_strerr(int err)
+const char* es_strerr(int err)
 {
     switch (err)
     {
@@ -105,8 +105,8 @@ static int get_system_time(char utc_time[17])
     return VS_OK;
 }
 
-int vs_backup(const char* repo, const char* source, 
-    vs_progress_fn progress, void* user, volatile int* cancel,
+int es_backup(const char* repo, const char* source, 
+    es_progress_fn progress, void* user, volatile int* cancel,
     char out_snapshot_id[32])
 {
     if (!repo || !source || !out_snapshot_id)
@@ -115,15 +115,15 @@ int vs_backup(const char* repo, const char* source,
     int rc = VS_OK, inside = 1;
     void* buf = NULL;
     size_t len = 0;
-    vs_storage_t stor = {0};
-    vs_file_list_t files;
-    vs_manifest_t* man = NULL;
+    es_storage_t stor = {0};
+    es_file_list_t files;
+    es_manifest_t* man = NULL;
     backup_ctx ctx = {0};
     ctx.cancel = cancel;
     ctx.progress = progress;
     ctx.user = user;
 
-    vs_file_list_init(&files);
+    es_file_list_init(&files);
     rc = path_is_inside(repo, source, &inside);
     if (rc != VS_OK)
         goto cleanup;
@@ -133,12 +133,12 @@ int vs_backup(const char* repo, const char* source,
         goto cleanup;
     }
 
-    rc = vs_local_open(repo, &stor);
+    rc = es_local_open(repo, &stor);
     if (rc != VS_OK)
         goto cleanup;
     ctx.st = &stor;
 
-    rc = vs_scan(source, &files);
+    rc = es_scan(source, &files);
     if (rc != VS_OK)
         goto cleanup;
 
@@ -150,26 +150,26 @@ int vs_backup(const char* repo, const char* source,
     if (rc != VS_OK)
         goto cleanup;
 
-    rc = vs_manifest_create(source, created, &man);
+    rc = es_manifest_create(source, created, &man);
     if (rc != VS_OK)
         goto cleanup;
     ctx.man = man;
 
     for (size_t i = 0; i < files.count; ++i)
     {
-        rc = vs_manifest_add_entry(man, &files.items[i]);
+        rc = es_manifest_add_entry(man, &files.items[i]);
         if (rc != VS_OK)
             goto cleanup;
 
         if (!files.items[i].is_dir)
         {
             char* full_path = NULL;
-            rc = vs_path_join(source, files.items[i].rel_path, &full_path);
+            rc = es_path_join(source, files.items[i].rel_path, &full_path);
             if (rc != VS_OK)
                 goto cleanup;
 
             ctx.current_path = files.items[i].rel_path;
-            rc = vs_chunk_file(full_path, backup_chunk, &ctx);
+            rc = es_chunk_file(full_path, backup_chunk, &ctx);
             free(full_path);
             if (rc != VS_OK)
                 goto cleanup;
@@ -182,7 +182,7 @@ int vs_backup(const char* repo, const char* source,
         goto cleanup;
     }
 
-    rc = vs_manifest_serialize(man, &buf, &len);
+    rc = es_manifest_serialize(man, &buf, &len);
     if (rc != VS_OK)
         goto cleanup;
 
@@ -193,8 +193,8 @@ int vs_backup(const char* repo, const char* source,
     memcpy(out_snapshot_id, created, sizeof(created));
 
 cleanup:
-    vs_manifest_free(man);
-    vs_file_list_free(&files);
+    es_manifest_free(man);
+    es_file_list_free(&files);
     if (stor.close) stor.close(stor.ctx);
     free(buf);
 

@@ -28,7 +28,7 @@ static int create_dir(const char* path)
     wchar_t* path_wide = NULL;
     int rc = VS_OK;
 
-    rc = vs_utf8_to_wide(path, &path_wide);
+    rc = es_utf8_to_wide(path, &path_wide);
     if (rc != VS_OK)
         return rc;
     
@@ -37,7 +37,7 @@ static int create_dir(const char* path)
         DWORD err = GetLastError();
         if (err != ERROR_ALREADY_EXISTS)
         {
-            rc = vs_map_win_error(err);
+            rc = es_map_win_error(err);
             goto cleanup;
         }
     }
@@ -86,21 +86,21 @@ static int read_all(const char* path, void** data, size_t* size)
     wchar_t* path_wide = NULL;
     HANDLE file = INVALID_HANDLE_VALUE;
 
-    rc = vs_utf8_to_wide(path, &path_wide);
+    rc = es_utf8_to_wide(path, &path_wide);
     if (rc != VS_OK)
         return rc;
     
     file = CreateFileW(path_wide, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (file == INVALID_HANDLE_VALUE)
     {
-        rc = vs_map_win_error(GetLastError());
+        rc = es_map_win_error(GetLastError());
         goto cleanup;
     }
 
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(file, &sz))
     {
-        rc = vs_map_win_error(GetLastError());
+        rc = es_map_win_error(GetLastError());
         goto cleanup;
     }
 
@@ -118,7 +118,7 @@ static int read_all(const char* path, void** data, size_t* size)
         DWORD piece = (sz.QuadPart - read_total > MAXDWORD) ? MAXDWORD : (DWORD)(sz.QuadPart - read_total);
         if (!ReadFile(file, buffer + read_total, piece, &read, NULL))
         {
-            rc = vs_map_win_error(GetLastError());
+            rc = es_map_win_error(GetLastError());
             goto cleanup;
         }
 
@@ -153,18 +153,18 @@ static int write_atomic(const char* tmp_dir, const char* final_path, const void*
     rand_str(random_name, sizeof(random_name) - 1);
 
     char* tmp_path = NULL;
-    rc = vs_path_join(tmp_dir, random_name, &tmp_path);
+    rc = es_path_join(tmp_dir, random_name, &tmp_path);
     if (rc != VS_OK)
         return rc;
     
     wchar_t* tmp_path_wide = NULL;
-    rc = vs_utf8_to_wide(tmp_path, &tmp_path_wide);
+    rc = es_utf8_to_wide(tmp_path, &tmp_path_wide);
     free(tmp_path);
     if (rc != VS_OK)
         return rc;
     
     wchar_t* final_path_wide = NULL;
-    rc = vs_utf8_to_wide(final_path, &final_path_wide);
+    rc = es_utf8_to_wide(final_path, &final_path_wide);
     if (rc != VS_OK)
     {
         free(tmp_path_wide);
@@ -175,7 +175,7 @@ static int write_atomic(const char* tmp_dir, const char* final_path, const void*
     int created = 0;
     if (file == INVALID_HANDLE_VALUE)
     {
-        rc = vs_map_win_error(GetLastError());
+        rc = es_map_win_error(GetLastError());
         goto cleanup;
     }
     created = 1;
@@ -188,7 +188,7 @@ static int write_atomic(const char* tmp_dir, const char* final_path, const void*
         DWORD piece = (size - written_total > MAXDWORD) ? MAXDWORD : (DWORD)(size - written_total);
         if (!WriteFile(file, buf + written_total, piece, &written, NULL))
         {
-            rc = vs_map_win_error(GetLastError());
+            rc = es_map_win_error(GetLastError());
             goto cleanup;
         }
 
@@ -203,7 +203,7 @@ static int write_atomic(const char* tmp_dir, const char* final_path, const void*
 
     if (!FlushFileBuffers(file))
     {
-        rc = vs_map_win_error(GetLastError());
+        rc = es_map_win_error(GetLastError());
         goto cleanup;
     }
 
@@ -220,7 +220,7 @@ static int write_atomic(const char* tmp_dir, const char* final_path, const void*
         if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS)
             rc = exists_ok ? VS_OK : VS_ERR_INVALID;
         else
-            rc = vs_map_win_error(err);
+            rc = es_map_win_error(err);
     }
 
 cleanup:
@@ -239,7 +239,7 @@ static int directory_exists(const char* path, int* exists)
     DWORD err = 0;
     int rc = VS_OK;
     
-    rc = vs_utf8_to_wide(path, &path_wide);
+    rc = es_utf8_to_wide(path, &path_wide);
     if (rc != VS_OK)
         return rc;
 
@@ -254,7 +254,7 @@ static int directory_exists(const char* path, int* exists)
         }
         else
         {
-            rc = vs_map_win_error(err);
+            rc = es_map_win_error(err);
         }
     }
     else
@@ -265,7 +265,7 @@ static int directory_exists(const char* path, int* exists)
     return rc;
 }
 
-int vs_local_init(const char* repo_path)
+int es_local_init(const char* repo_path)
 {
     if (!repo_path)
         return VS_ERR_INVALID;
@@ -280,7 +280,7 @@ int vs_local_init(const char* repo_path)
 
     for (size_t i = 0; i < sizeof(repo_subdirs) / sizeof(repo_subdirs[0]); ++i)
     {
-        rc = vs_path_join(repo_path, repo_subdirs[i], &path);
+        rc = es_path_join(repo_path, repo_subdirs[i], &path);
         if (rc != VS_OK)
             goto free;
         
@@ -302,7 +302,7 @@ free:
             goto cleanup;
     }
 
-    rc = vs_path_join(repo_path, "repository.meta", &meta_path);
+    rc = es_path_join(repo_path, "repository.meta", &meta_path);
     if (rc != VS_OK)
         goto cleanup;
 
@@ -330,11 +330,11 @@ static int object_path(const local_ctx_t* c, const char* id, char** out)
 
     char sub[3] = { id[0], id[1], '\0' };
 
-    rc = vs_path_join(c->objects_dir, sub, &tmp);
+    rc = es_path_join(c->objects_dir, sub, &tmp);
     if (rc != VS_OK)
         return rc;
     
-    rc = vs_path_join(tmp, id, out);
+    rc = es_path_join(tmp, id, out);
     free(tmp);
 
     return rc;
@@ -351,12 +351,12 @@ static int snapshot_path(const local_ctx_t* c, const char* id, char** out)
     if (rc != VS_OK)
         return rc;
 
-    rc = vs_path_join(c->snapshots_dir, id, out);
+    rc = es_path_join(c->snapshots_dir, id, out);
 
     return rc;
 }
 
-static int vs_local_has_object(void* ctx, const char* id, int* exists)
+static int es_local_has_object(void* ctx, const char* id, int* exists)
 {
     if (!ctx || !id || !exists)
         return VS_ERR_INVALID;
@@ -373,7 +373,7 @@ static int vs_local_has_object(void* ctx, const char* id, int* exists)
     if (rc != VS_OK)
         return rc;
     
-    rc = vs_utf8_to_wide(path, &path_wide);
+    rc = es_utf8_to_wide(path, &path_wide);
     if (rc != VS_OK)
         goto cleanup;
 
@@ -388,7 +388,7 @@ static int vs_local_has_object(void* ctx, const char* id, int* exists)
         }
         else
         {
-            rc = vs_map_win_error(err);
+            rc = es_map_win_error(err);
         }
     }
     else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
@@ -408,7 +408,7 @@ cleanup:
     return rc;
 }
 
-static int vs_local_put_object(void* ctx, const char* id, const void* data, size_t size)
+static int es_local_put_object(void* ctx, const char* id, const void* data, size_t size)
 {
     if (!ctx || !id || (!data && size))
         return VS_ERR_INVALID;
@@ -424,13 +424,13 @@ static int vs_local_put_object(void* ctx, const char* id, const void* data, size
 
     char sub[3] = { id[0], id[1], '\0' };
 
-    rc = vs_local_has_object(ctx, id, &exists);
+    rc = es_local_has_object(ctx, id, &exists);
     if (rc != VS_OK)
         return rc;
     else if (exists)
         return VS_OK;
 
-    rc = vs_path_join(c->objects_dir, sub, &path);
+    rc = es_path_join(c->objects_dir, sub, &path);
     if (rc != VS_OK)
         return rc;
 
@@ -453,7 +453,7 @@ cleanup:
     return rc;
 }
 
-static int vs_local_get_object(void* ctx, const char* id, void** data, size_t* size)
+static int es_local_get_object(void* ctx, const char* id, void** data, size_t* size)
 {
     if (!ctx || !id || !data || !size)
         return VS_ERR_INVALID;
@@ -475,7 +475,7 @@ static int vs_local_get_object(void* ctx, const char* id, void** data, size_t* s
     return rc;
 }
 
-static int vs_local_put_snapshot(void* ctx, const char* id, const void* data, size_t size)
+static int es_local_put_snapshot(void* ctx, const char* id, const void* data, size_t size)
 {
     if (!ctx || !id || (!data && size))
         return VS_ERR_INVALID;
@@ -494,7 +494,7 @@ static int vs_local_put_snapshot(void* ctx, const char* id, const void* data, si
     return rc;
 }
 
-static int vs_local_get_snapshot(void* ctx, const char* id, void** data, size_t* size)
+static int es_local_get_snapshot(void* ctx, const char* id, void** data, size_t* size)
 {
     if (!ctx || !id || !data || !size)
         return VS_ERR_INVALID;
@@ -516,40 +516,40 @@ static int vs_local_get_snapshot(void* ctx, const char* id, void** data, size_t*
     return rc;
 }
 
-static int vs_local_list_snapshots(void* ctx, vs_str_list_t* out)
+static int es_local_list_snapshots(void* ctx, es_str_list_t* out)
 {
     if (!ctx || !out)
         return VS_ERR_INVALID;
 
     int rc = VS_OK;
     local_ctx_t* c = ctx;
-    vs_file_list_t files = {0};
+    es_file_list_t files = {0};
 
-    vs_str_list_init(out);
+    es_str_list_init(out);
 
-    rc = vs_scan(c->snapshots_dir, &files);
+    rc = es_scan(c->snapshots_dir, &files);
     if (rc != VS_OK)
         goto cleanup;
 
     for (size_t i = 0; i < files.count; ++i)
     {
-        vs_file_entry_t entry = files.items[i];
+        es_file_entry_t entry = files.items[i];
         if (entry.is_dir || validate_snapshot_id(entry.rel_path) != VS_OK)
             continue;
         
-        rc = vs_str_list_push(out, entry.rel_path);
+        rc = es_str_list_push(out, entry.rel_path);
         if (rc != VS_OK)
             break;
     }
 
 cleanup:
-    vs_file_list_free(&files);
-    if (rc != VS_OK) vs_str_list_free(out);
+    es_file_list_free(&files);
+    if (rc != VS_OK) es_str_list_free(out);
 
     return rc;
 }
 
-static int vs_local_close(void* ctx)
+static int es_local_close(void* ctx)
 {
     if (!ctx)
         return VS_OK;
@@ -565,7 +565,7 @@ static int vs_local_close(void* ctx)
     return VS_OK;
 }
 
-int vs_local_open(const char* repo_path, vs_storage_t* out)
+int es_local_open(const char* repo_path, es_storage_t* out)
 {
     if (!repo_path || out == NULL)
         return VS_ERR_INVALID;
@@ -580,7 +580,7 @@ int vs_local_open(const char* repo_path, vs_storage_t* out)
     char* subdirs[3] = {NULL};
     local_ctx_t* c = NULL;
 
-    rc = vs_path_join(repo_path, "repository.meta", &path);
+    rc = es_path_join(repo_path, "repository.meta", &path);
     if (rc != VS_OK)
         goto cleanup;
     
@@ -599,7 +599,7 @@ int vs_local_open(const char* repo_path, vs_storage_t* out)
 
     for (size_t i = 0; i < sizeof(subdir_names) / sizeof(subdir_names[0]); ++i)
     {
-        rc = vs_path_join(repo_path, subdir_names[i], &subdirs[i]);
+        rc = es_path_join(repo_path, subdir_names[i], &subdirs[i]);
         if (rc != VS_OK)
             goto cleanup;
 
@@ -620,7 +620,7 @@ int vs_local_open(const char* repo_path, vs_storage_t* out)
         goto cleanup;
     }
 
-    c->repo_path = vs_strdup(repo_path);
+    c->repo_path = es_strdup(repo_path);
     if (c->repo_path == NULL)
     {
         rc = VS_ERR_NOMEM;
@@ -637,13 +637,13 @@ int vs_local_open(const char* repo_path, vs_storage_t* out)
     subdirs[2] = NULL;
 
     out->ctx = c;
-    out->get_object = vs_local_get_object;
-    out->get_snapshot = vs_local_get_snapshot;
-    out->has_object = vs_local_has_object;
-    out->list_snapshots = vs_local_list_snapshots;
-    out->put_object = vs_local_put_object;
-    out->put_snapshot = vs_local_put_snapshot;
-    out->close = vs_local_close;
+    out->get_object = es_local_get_object;
+    out->get_snapshot = es_local_get_snapshot;
+    out->has_object = es_local_has_object;
+    out->list_snapshots = es_local_list_snapshots;
+    out->put_object = es_local_put_object;
+    out->put_snapshot = es_local_put_snapshot;
+    out->close = es_local_close;
 
 cleanup:
     free(path);
@@ -653,7 +653,7 @@ cleanup:
     free(subdirs[2]);
 
     if (rc != VS_OK)
-        vs_local_close(c);
+        es_local_close(c);
 
     return rc;
 }

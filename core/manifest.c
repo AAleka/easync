@@ -172,7 +172,7 @@ static uint64_t chunks_for_size(uint64_t size)
     return size / VS_CHUNK_SIZE + (size % VS_CHUNK_SIZE != 0);
 }
 
-int vs_manifest_create(const char* source, const char* created, vs_manifest_t** out)
+int es_manifest_create(const char* source, const char* created, es_manifest_t** out)
 {
     if (!out)
         return VS_ERR_INVALID;
@@ -202,12 +202,12 @@ int vs_manifest_create(const char* source, const char* created, vs_manifest_t** 
     }
 
     int rc = VS_OK;
-    vs_manifest_t* m = NULL;
+    es_manifest_t* m = NULL;
 
     if ((m = calloc(1, sizeof(*m))) == NULL)
         return VS_ERR_NOMEM;
 
-    m->source = vs_strdup(source);
+    m->source = es_strdup(source);
     if (!m->source)
     {
         rc = VS_ERR_NOMEM;
@@ -225,12 +225,12 @@ int vs_manifest_create(const char* source, const char* created, vs_manifest_t** 
     m = NULL;
 
 cleanup:
-    if (rc != VS_OK) vs_manifest_free(m);
+    if (rc != VS_OK) es_manifest_free(m);
 
     return rc;
 }
 
-int vs_manifest_add_entry(vs_manifest_t* man, const vs_file_entry_t* info)
+int es_manifest_add_entry(es_manifest_t* man, const es_file_entry_t* info)
 {
     if (!man || !info || !info->rel_path)
         return VS_ERR_INVALID;
@@ -247,7 +247,7 @@ int vs_manifest_add_entry(vs_manifest_t* man, const vs_file_entry_t* info)
             return VS_ERR_INVALID;
     }
 
-    char* rel_path = vs_strdup(info->rel_path);
+    char* rel_path = es_strdup(info->rel_path);
     if (!rel_path)
         return VS_ERR_NOMEM;
 
@@ -255,7 +255,7 @@ int vs_manifest_add_entry(vs_manifest_t* man, const vs_file_entry_t* info)
     {
         size_t temp_capacity = man->capacity ? man->capacity * 2 : 8;
 
-        vs_manifest_entry_t* temp_items = realloc(man->items, temp_capacity * sizeof(*man->items));
+        es_manifest_entry_t* temp_items = realloc(man->items, temp_capacity * sizeof(*man->items));
         if (!temp_items)
         {
             free(rel_path);
@@ -278,7 +278,7 @@ int vs_manifest_add_entry(vs_manifest_t* man, const vs_file_entry_t* info)
     return VS_OK;
 }
 
-int vs_manifest_add_chunk(vs_manifest_t* man, const char* id)
+int es_manifest_add_chunk(es_manifest_t* man, const char* id)
 {
     if (!man || !id)
         return VS_ERR_INVALID;
@@ -288,7 +288,7 @@ int vs_manifest_add_chunk(vs_manifest_t* man, const char* id)
     
     int rc = VS_OK;
     size_t idx = man->count-1;
-    vs_manifest_entry_t* e = &man->items[idx];
+    es_manifest_entry_t* e = &man->items[idx];
 
     rc = validate_object_id(id);
     if (rc != VS_OK)
@@ -311,7 +311,7 @@ int vs_manifest_add_chunk(vs_manifest_t* man, const char* id)
     return VS_OK;
 }
 
-int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
+int es_manifest_parse(const void* data, const size_t size, es_manifest_t** out)
 {
     if (!data || !out)
         return VS_ERR_INVALID;
@@ -323,7 +323,7 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
     if (memchr(data, '\0', size))
         return VS_ERR_CORRUPT;
 
-    vs_manifest_t* m = NULL;
+    es_manifest_t* m = NULL;
     char *buf = NULL, *src = NULL, *crt = NULL,
         *cur = NULL, *line = NULL;
     uint64_t chunks_left = 0;
@@ -370,7 +370,7 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
     }
     crt = line + 8;
 
-    rc = as_corrupt(vs_manifest_create(src, crt, &m));
+    rc = as_corrupt(es_manifest_create(src, crt, &m));
     if (rc != VS_OK)
         goto cleanup;
 
@@ -396,7 +396,7 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
                 goto cleanup;
             }
 
-            rc = as_corrupt(vs_manifest_add_chunk(m, line + 6));
+            rc = as_corrupt(es_manifest_add_chunk(m, line + 6));
             if (rc != VS_OK)
                 goto cleanup;
 
@@ -405,7 +405,7 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
         else if (strncmp(line, "dir ", 4) == 0)
         {
             char* p = line + 4;
-            vs_file_entry_t e = {0};
+            es_file_entry_t e = {0};
 
             e.is_dir = 1;
 
@@ -427,14 +427,14 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
 
             e.rel_path = p;
 
-            rc = as_corrupt(vs_manifest_add_entry(m, &e));
+            rc = as_corrupt(es_manifest_add_entry(m, &e));
             if (rc != VS_OK)
                 goto cleanup;
         }
         else if (strncmp(line, "file ", 5) == 0)
         {
             char* p = line + 5;
-            vs_file_entry_t e = {0};
+            es_file_entry_t e = {0};
             uint64_t chunk_count = 0;
 
             e.is_dir = 0;
@@ -471,7 +471,7 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
 
             e.rel_path = p;
 
-            rc = as_corrupt(vs_manifest_add_entry(m, &e));
+            rc = as_corrupt(es_manifest_add_entry(m, &e));
             if (rc != VS_OK)
                 goto cleanup;
 
@@ -512,12 +512,12 @@ int vs_manifest_parse(const void* data, const size_t size, vs_manifest_t** out)
 cleanup:
     free(buf);
     if (rc != VS_OK) 
-        vs_manifest_free(m);
+        es_manifest_free(m);
 
     return rc;
 }
 
-int vs_manifest_serialize(const vs_manifest_t* man, void** data, size_t* size)
+int es_manifest_serialize(const es_manifest_t* man, void** data, size_t* size)
 {
     if (!man || !data || !size)
         return VS_ERR_INVALID;
@@ -542,7 +542,7 @@ int vs_manifest_serialize(const vs_manifest_t* man, void** data, size_t* size)
 
     for (size_t i = 0; i < man->count; ++i)
     {
-        const vs_manifest_entry_t* e = &man->items[i];
+        const es_manifest_entry_t* e = &man->items[i];
         if (e->info.is_dir)
         {
             rc = append_fmt(&sb, "dir %" PRIu64 " %" PRIu64 " %s\n", 
@@ -580,7 +580,7 @@ cleanup:
     return rc;
 }
 
-void vs_manifest_free(vs_manifest_t* man)
+void es_manifest_free(es_manifest_t* man)
 {
     if (!man)
         return;
