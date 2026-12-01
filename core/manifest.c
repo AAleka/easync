@@ -290,7 +290,7 @@ int es_manifest_add_chunk(es_manifest_t* man, const char* id)
     size_t idx = man->count-1;
     es_manifest_entry_t* e = &man->items[idx];
 
-    rc = validate_object_id(id);
+    rc = es_validate_object_id(id);
     if (rc != ES_OK)
         return rc;
 

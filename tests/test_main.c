@@ -1659,25 +1659,25 @@ static void test_es_manifest_parse_flip(void)
 static void test_nested_source_repo(void)
 {
     int inside;
-    CHECK(path_is_inside("C:\\Documents\\important", "C:\\Backups\\", &inside) == ES_OK);
+    CHECK(es_path_is_inside("C:\\Documents\\important", "C:\\Backups\\", &inside) == ES_OK);
     CHECK(inside == 0);
 
-    CHECK(path_is_inside("C:\\Documents\\important", "C:\\Documents", &inside) == ES_OK);
+    CHECK(es_path_is_inside("C:\\Documents\\important", "C:\\Documents", &inside) == ES_OK);
     CHECK(inside == 1);
 
-    CHECK(path_is_inside("C:\\Documents\\important", "C:\\Documents\\", &inside) == ES_OK);
+    CHECK(es_path_is_inside("C:\\Documents\\important", "C:\\Documents\\", &inside) == ES_OK);
     CHECK(inside == 1);
 
-    CHECK(path_is_inside("C:\\Documents\\important", "C:\\documents", &inside) == ES_OK);
+    CHECK(es_path_is_inside("C:\\Documents\\important", "C:\\documents", &inside) == ES_OK);
     CHECK(inside == 1);
 
-    CHECK(path_is_inside("C:\\Documents2", "C:\\Documents", &inside) == ES_OK);
+    CHECK(es_path_is_inside("C:\\Documents2", "C:\\Documents", &inside) == ES_OK);
     CHECK(inside == 0);
 
-    CHECK(path_is_inside("C:\\Documents", "C:\\Documents", &inside) == ES_OK);
+    CHECK(es_path_is_inside("C:\\Documents", "C:\\Documents", &inside) == ES_OK);
     CHECK(inside == 1);
 
-    CHECK(path_is_inside("C:\\Other", "C:\\Docs1", &inside) == ES_OK);
+    CHECK(es_path_is_inside("C:\\Other", "C:\\Docs1", &inside) == ES_OK);
     CHECK(inside == 0);
 }
 
@@ -1773,7 +1773,7 @@ static void test_es_backup(void)
     progress_rec rec = {0};
     CHECK(es_backup(repo, src, record_progress, &rec, NULL, id1) == ES_OK);
     CHECK(strlen(id1) == 16);
-    CHECK(validate_snapshot_id(id1) == ES_OK);
+    CHECK(es_validate_snapshot_id(id1) == ES_OK);
     CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
     CHECK(count_entries(repo, "tmp") == 0);
     CHECK(rec.calls == 3 + 3);  /* a.txt, dup.txt, b.txt + 3 big.bin chunks */
@@ -1904,6 +1904,410 @@ static void test_es_backup_invalid(void)
     remove_tree(root);
 }
 
+/* 1 if the files at a and b hold exactly the same bytes. */
+static int files_equal(const char* a, const char* b)
+{
+    static char buf_a[64 * 1024], buf_b[64 * 1024];
+    wchar_t *wa = NULL, *wb = NULL;
+    FILE *fa = NULL, *fb = NULL;
+    int same = 0;
+
+    if (es_utf8_to_wide(a, &wa) == ES_OK && es_utf8_to_wide(b, &wb) == ES_OK
+        && _wfopen_s(&fa, wa, L"rb") == 0 && _wfopen_s(&fb, wb, L"rb") == 0)
+    {
+        size_t na = 0, nb = 0;
+        same = 1;
+        do
+        {
+            na = fread(buf_a, 1, sizeof(buf_a), fa);
+            nb = fread(buf_b, 1, sizeof(buf_b), fb);
+            if (na != nb || memcmp(buf_a, buf_b, na) != 0)
+                same = 0;
+        } while (same && na > 0);
+    }
+
+    if (fa) fclose(fa);
+    if (fb) fclose(fb);
+    free(wa);
+    free(wb);
+    return same;
+}
+
+/* 1 if both trees have the same entries (path, type, size, file mtime) and the
+   same file bytes. Prints the first difference to stderr. */
+static int trees_equal(const char* a, const char* b)
+{
+    es_file_list_t la, lb;
+    if (es_scan(a, &la) != ES_OK)
+        return 0;
+    if (es_scan(b, &lb) != ES_OK)
+    {
+        es_file_list_free(&la);
+        return 0;
+    }
+
+    int same = la.count == lb.count;
+    if (!same)
+        fprintf(stderr, "trees differ: %zu vs %zu entries\n", la.count, lb.count);
+
+    for (size_t i = 0; same && i < la.count; ++i)
+    {
+        const es_file_entry_t* x = &la.items[i];
+        const es_file_entry_t* y = &lb.items[i];
+
+        /* directory mtimes change when children are created, so only files */
+        same = strcmp(x->rel_path, y->rel_path) == 0
+            && x->is_dir == y->is_dir
+            && x->size == y->size
+            && (x->is_dir || x->mtime == y->mtime);
+
+        if (same && !x->is_dir)
+        {
+            char *pa = NULL, *pb = NULL;
+            same = es_path_join(a, x->rel_path, &pa) == ES_OK
+                && es_path_join(b, y->rel_path, &pb) == ES_OK
+                && files_equal(pa, pb);
+            free(pa);
+            free(pb);
+        }
+
+        if (!same)
+            fprintf(stderr, "trees differ at '%s' / '%s'\n", x->rel_path, y->rel_path);
+    }
+
+    es_file_list_free(&la);
+    es_file_list_free(&lb);
+    return same;
+}
+
+/* Number of files below root whose path ends with suffix, or (size_t)-1. */
+static size_t count_suffix(const char* root, const char* suffix)
+{
+    es_file_list_t list;
+    if (es_scan(root, &list) != ES_OK)
+        return (size_t)-1;
+
+    size_t count = 0, n = strlen(suffix);
+    for (size_t i = 0; i < list.count; ++i)
+    {
+        size_t len = strlen(list.items[i].rel_path);
+        if (len >= n && strcmp(list.items[i].rel_path + len - n, suffix) == 0)
+            count++;
+    }
+    es_file_list_free(&list);
+    return count;
+}
+
+static int path_exists(const char* root, const char* rel)
+{
+    char* path = NULL;
+    wchar_t* w = NULL;
+    int exists = es_path_join(root, rel, &path) == ES_OK
+              && es_utf8_to_wide(path, &w) == ES_OK
+              && GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+    free(w);
+    free(path);
+    return exists;
+}
+
+static int delete_file(const char* root, const char* rel)
+{
+    char* path = NULL;
+    wchar_t* w = NULL;
+    int ok = es_path_join(root, rel, &path) == ES_OK
+          && es_utf8_to_wide(path, &w) == ES_OK
+          && DeleteFileW(w);
+    free(w);
+    free(path);
+    return ok;
+}
+
+/* Copies chunk id `index` of the entry at rel_path in snapshot snap into out_id. */
+static int snapshot_chunk_id(const char* repo, const char* snap, const char* rel_path,
+    size_t index, char out_id[ES_HASH_HEX_LEN + 1])
+{
+    es_storage_t s;
+    void* data = NULL;
+    size_t size = 0;
+    es_manifest_t* man = NULL;
+    int found = 0;
+
+    if (es_local_open(repo, &s) != ES_OK)
+        return 0;
+    if (s.get_snapshot(s.ctx, snap, &data, &size) == ES_OK
+        && es_manifest_parse(data, size, &man) == ES_OK)
+    {
+        for (size_t i = 0; i < man->count; ++i)
+        {
+            const es_manifest_entry_t* e = &man->items[i];
+            if (strcmp(e->info.rel_path, rel_path) == 0 && index < e->chunk_count)
+            {
+                memcpy(out_id, e->ids[index], ES_HASH_HEX_LEN + 1);
+                found = 1;
+            }
+        }
+    }
+    es_manifest_free(man);
+    free(data);
+    s.close(s.ctx);
+    return found;
+}
+
+/* The backup tree plus a dot file and a Unicode dir/file. */
+static int make_restore_source(const char* src)
+{
+    return make_backup_source(src)
+        && make_file(src, ".gitignore", 2)
+        && make_dir(src, UNI_DIR)
+        && make_file(src, UNI_DIR "/" UNI_FILE, 4);
+}
+
+#define RESTORE_TOTAL (BACKUP_TOTAL + 2u + 4u)
+
+static void test_es_restore(void)
+{
+    const char* root  = ES_TEST_DIR "/test_es_restore";
+    const char* src   = ES_TEST_DIR "/test_es_restore/src";
+    const char* repo  = ES_TEST_DIR "/test_es_restore/repo";
+    const char* out   = ES_TEST_DIR "/test_es_restore/out";
+    const char* empty = ES_TEST_DIR "/test_es_restore/empty";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_restore_source(src));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    char id[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id) == ES_OK);
+
+    /* es_list sees exactly that snapshot */
+    es_str_list_t list;
+    CHECK(es_list(repo, &list) == ES_OK);
+    CHECK(list.count == 1);
+    if (list.count == 1)
+        CHECK_STR_EQ(list.items[0], id);
+    es_str_list_free(&list);
+
+    /* missing target is created; the result is byte-identical, incl. file mtimes */
+    progress_rec rec = {0};
+    CHECK(es_restore(repo, id, out, record_progress, &rec, NULL) == ES_OK);
+    CHECK(trees_equal(src, out));
+    CHECK(rec.last_done == RESTORE_TOTAL);
+    CHECK(rec.last_total == RESTORE_TOTAL);
+
+    /* non-empty target is refused and left alone */
+    CHECK(es_restore(repo, id, out, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(trees_equal(src, out));
+
+    /* existing empty target is fine */
+    CHECK(make_dir(empty, ""));
+    CHECK(es_restore(repo, id, empty, NULL, NULL, NULL) == ES_OK);
+    CHECK(trees_equal(src, empty));
+
+    remove_tree(root);
+}
+
+static void test_es_restore_corrupt(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_restore_corrupt";
+    const char* src  = ES_TEST_DIR "/test_es_restore_corrupt/src";
+    const char* repo = ES_TEST_DIR "/test_es_restore_corrupt/repo";
+    const char* out1 = ES_TEST_DIR "/test_es_restore_corrupt/out1";
+    const char* out2 = ES_TEST_DIR "/test_es_restore_corrupt/out2";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    char snap[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap) == ES_OK);
+
+    /* same object name and size, different bytes: only the re-hash can catch it,
+       and the half-written big.bin.vstmp is cleaned up. (Chunk 1 holds the
+       pattern from offset 1 MiB; rewriting it from offset 0 changes every byte.) */
+    char id[ES_HASH_HEX_LEN + 1] = {0};
+    char rel[128];
+    char* obj = NULL;
+    CHECK(snapshot_chunk_id(repo, snap, "big.bin", 1, id));
+    snprintf(rel, sizeof(rel), "objects/%.2s/%s", id, id);
+    CHECK(es_path_join(repo, rel, &obj) == ES_OK);
+    CHECK(make_pattern_file(obj, ES_CHUNK_SIZE));
+    free(obj);
+    CHECK(es_restore(repo, snap, out1, NULL, NULL, NULL) == ES_ERR_CORRUPT);
+    CHECK(count_suffix(out1, ".vstmp") == 0);
+    CHECK(!path_exists(out1, "big.bin"));
+
+    /* missing object */
+    CHECK(snapshot_chunk_id(repo, snap, "b.txt", 0, id));
+    snprintf(rel, sizeof(rel), "objects/%.2s/%s", id, id);
+    CHECK(delete_file(repo, rel));
+    CHECK(es_restore(repo, snap, out2, NULL, NULL, NULL) == ES_ERR_CORRUPT);
+    CHECK(count_suffix(out2, ".vstmp") == 0);
+
+    remove_tree(root);
+}
+
+static void test_es_restore_traversal(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_restore_traversal";
+    const char* repo = ES_TEST_DIR "/test_es_restore_traversal/repo";
+    const char* out  = ES_TEST_DIR "/test_es_restore_traversal/out";
+    const char* bad[] = {
+        "../escaped.txt",
+        "sub/../../escaped.txt",
+        "/escaped.txt",
+        "C:/escaped.txt",
+        "..\\escaped.txt",
+        "ok.txt:stream",
+    };
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    es_storage_t s;
+    CHECK(es_local_open(repo, &s) == ES_OK);
+
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+    {
+        /* a valid first entry, so a restore that doesn't validate up front would write it */
+        es_file_entry_t good = {0};
+        good.rel_path = "first.txt";
+        es_file_entry_t evil = {0};
+        evil.rel_path = (char*)bad[i];
+
+        es_manifest_t* man = NULL;
+        void* buf = NULL;
+        size_t len = 0;
+        char snap[32];
+        snprintf(snap, sizeof(snap), "evil%zu", i);
+
+        CHECK(es_manifest_create("C:/src", MAN_CREATED, &man) == ES_OK);
+        CHECK(es_manifest_add_entry(man, &good) == ES_OK);
+        CHECK(es_manifest_add_entry(man, &evil) == ES_OK);
+        CHECK(es_manifest_serialize(man, &buf, &len) == ES_OK);
+        CHECK(s.put_snapshot(s.ctx, snap, buf, len) == ES_OK);
+        es_manifest_free(man);
+        free(buf);
+
+        CHECK(es_restore(repo, snap, out, NULL, NULL, NULL) == ES_ERR_CORRUPT);
+        /* paths are checked before the target is even created */
+        CHECK(!path_exists(out, ""));
+    }
+    s.close(s.ctx);
+
+    CHECK(!path_exists(root, "escaped.txt"));
+    CHECK(!path_exists(ES_TEST_DIR, "escaped.txt"));
+
+    remove_tree(root);
+}
+
+static void test_es_restore_cancel(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_restore_cancel";
+    const char* src  = ES_TEST_DIR "/test_es_restore_cancel/src";
+    const char* repo = ES_TEST_DIR "/test_es_restore_cancel/repo";
+    const char* out1 = ES_TEST_DIR "/test_es_restore_cancel/out1";
+    const char* out2 = ES_TEST_DIR "/test_es_restore_cancel/out2";
+    const char* out3 = ES_TEST_DIR "/test_es_restore_cancel/out3";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    char snap[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap) == ES_OK);
+
+    /* cancelled before start */
+    volatile int cancel = 1;
+    CHECK(es_restore(repo, snap, out1, NULL, NULL, &cancel) == ES_ERR_CANCELLED);
+    CHECK(count_suffix(out1, ".vstmp") == 0);
+
+    /* cancelled after the first chunk: stops at the next one, no temp files left */
+    cancel = 0;
+    progress_rec rec = {0};
+    rec.cancel_on_first = &cancel;
+    CHECK(es_restore(repo, snap, out2, record_progress, &rec, &cancel) == ES_ERR_CANCELLED);
+    CHECK(rec.calls == 1);
+    CHECK(count_suffix(out2, ".vstmp") == 0);
+
+    /* not cancelled: a full restore still works */
+    cancel = 0;
+    CHECK(es_restore(repo, snap, out3, NULL, NULL, &cancel) == ES_OK);
+    CHECK(trees_equal(src, out3));
+
+    remove_tree(root);
+}
+
+static void test_es_restore_invalid(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_restore_invalid";
+    const char* src  = ES_TEST_DIR "/test_es_restore_invalid/src";
+    const char* repo = ES_TEST_DIR "/test_es_restore_invalid/repo";
+    const char* out  = ES_TEST_DIR "/test_es_restore_invalid/out";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    char snap[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap) == ES_OK);
+
+    CHECK(es_restore(NULL, snap, out, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, NULL, out, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, snap, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
+
+    /* bad and unknown snapshot ids */
+    CHECK(es_restore(repo, "../snap", out, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, "20000101T000000Z", out, NULL, NULL, NULL) == ES_ERR_NOT_FOUND);
+
+    /* target inside the repo, or a file */
+    CHECK(es_restore(repo, snap, ES_TEST_DIR "/test_es_restore_invalid/repo/out",
+        NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, snap, ES_TEST_DIR "/test_es_restore_invalid/src/b.txt",
+        NULL, NULL, NULL) == ES_ERR_INVALID);
+
+    /* not a repository */
+    CHECK(es_restore(src, snap, out, NULL, NULL, NULL) != ES_OK);
+    CHECK(!path_exists(out, ""));
+
+    remove_tree(root);
+}
+
+static void test_validate_rel_path(void)
+{
+    CHECK(es_validate_rel_path(NULL) == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("/a") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("a/../b") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("..") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("a//b") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("a/") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("C:/x") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("a\\b") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("./a") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path(".") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("../a") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("a/..") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("a/.") == ES_ERR_INVALID);
+    CHECK(es_validate_rel_path("a/./b") == ES_ERR_INVALID);
+
+    CHECK(es_validate_rel_path("a") == ES_OK);
+    CHECK(es_validate_rel_path(".gitignore") == ES_OK);
+    CHECK(es_validate_rel_path("a/.config/b") == ES_OK);
+    CHECK(es_validate_rel_path("..a/b..") == ES_OK);
+    CHECK(es_validate_rel_path("a b/c.txt") == ES_OK);
+    CHECK(es_validate_rel_path("日本/x") == ES_OK);
+}
+
 int main(int argc, char** argv)
 {
 #ifdef ES_CRT_DEBUG
@@ -1963,6 +2367,12 @@ int main(int argc, char** argv)
         TEST(test_es_backup),
         TEST(test_es_backup_cancel),
         TEST(test_es_backup_invalid),
+        TEST(test_validate_rel_path),
+        TEST(test_es_restore),
+        TEST(test_es_restore_corrupt),
+        TEST(test_es_restore_traversal),
+        TEST(test_es_restore_cancel),
+        TEST(test_es_restore_invalid),
     };
     /* No argument: run every test. One argument: run only the test with that
        name (ctest registers each test this way, see CMakeLists.txt). */

@@ -20,34 +20,6 @@ typedef struct local_ctx {
     char* repo_path;
 } local_ctx_t;
 
-static int create_dir(const char* path)
-{
-    if (!path)
-        return ES_ERR_INVALID;
-    
-    wchar_t* path_wide = NULL;
-    int rc = ES_OK;
-
-    rc = es_utf8_to_wide(path, &path_wide);
-    if (rc != ES_OK)
-        return rc;
-    
-    if (!CreateDirectoryW(path_wide, NULL))
-    {
-        DWORD err = GetLastError();
-        if (err != ERROR_ALREADY_EXISTS)
-        {
-            rc = es_map_win_error(err);
-            goto cleanup;
-        }
-    }
-
-cleanup:
-    free(path_wide);
-
-    return rc;
-}
-
 static void rand_str(char* dest, size_t len)
 {
     static int seeded = 0;
@@ -274,7 +246,7 @@ int es_local_init(const char* repo_path)
     int rc = ES_OK;
     const char* repo_subdirs[] = {"objects", "snapshots", "tmp"};
  
-    rc = create_dir(repo_path);
+    rc = es_create_dir(repo_path);
     if (rc != ES_OK)
         goto cleanup;
 
@@ -284,7 +256,7 @@ int es_local_init(const char* repo_path)
         if (rc != ES_OK)
             goto free;
         
-        rc = create_dir(path);
+        rc = es_create_dir(path);
         if (rc != ES_OK)
             goto free;
 
@@ -324,7 +296,7 @@ static int object_path(const local_ctx_t* c, const char* id, char** out)
     int rc = ES_OK;
     char* tmp = NULL;
 
-    rc = validate_object_id(id);
+    rc = es_validate_object_id(id);
     if (rc != ES_OK)
         return rc;
 
@@ -347,7 +319,7 @@ static int snapshot_path(const local_ctx_t* c, const char* id, char** out)
     
     int rc = ES_OK;
 
-    rc = validate_snapshot_id(id);
+    rc = es_validate_snapshot_id(id);
     if (rc != ES_OK)
         return rc;
 
@@ -418,7 +390,7 @@ static int es_local_put_object(void* ctx, const char* id, const void* data, size
     int exists = 0;
     local_ctx_t* c = ctx;
 
-    rc = validate_object_id(id);
+    rc = es_validate_object_id(id);
     if (rc != ES_OK)
         return rc;
 
@@ -434,7 +406,7 @@ static int es_local_put_object(void* ctx, const char* id, const void* data, size
     if (rc != ES_OK)
         return rc;
 
-    rc = create_dir(path);
+    rc = es_create_dir(path);
     if (rc != ES_OK)
         goto cleanup;
 
@@ -534,7 +506,7 @@ static int es_local_list_snapshots(void* ctx, es_str_list_t* out)
     for (size_t i = 0; i < files.count; ++i)
     {
         es_file_entry_t entry = files.items[i];
-        if (entry.is_dir || validate_snapshot_id(entry.rel_path) != ES_OK)
+        if (entry.is_dir || es_validate_snapshot_id(entry.rel_path) != ES_OK)
             continue;
         
         rc = es_str_list_push(out, entry.rel_path);
