@@ -6,8 +6,6 @@ It backs up a folder into a repository on another disk or a USB stick. Each back
 
 Files are split into 1 MiB chunks, and each chunk is stored under its BLAKE3 hash. If a chunk is already in the repository, it isn't stored again. So the second backup of a folder that barely changed is quick and takes almost no extra space.
 
-This is a learning project and still in progress. The plan is in [PROJECT.md](PROJECT.md).
-
 ## Status
 
 Working now:
