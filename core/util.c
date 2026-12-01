@@ -186,7 +186,7 @@ int es_map_win_error(unsigned long err)
     }
 }
 
-int validate_object_id(const char* id)
+int es_validate_object_id(const char* id)
 {
     if (!id || strlen(id) != ES_HASH_HEX_LEN)
         return ES_ERR_INVALID;
@@ -202,7 +202,7 @@ int validate_object_id(const char* id)
     return ES_OK;
 }
 
-int validate_snapshot_id(const char* id)
+int es_validate_snapshot_id(const char* id)
 {
     if (!id || strlen(id) > 32 || strlen(id) < 1)
         return ES_ERR_INVALID;
@@ -220,7 +220,7 @@ int validate_snapshot_id(const char* id)
     return ES_OK;
 }
 
-int path_is_inside(const char* child, const char* parent, int* inside)
+int es_path_is_inside(const char* child, const char* parent, int* inside)
 {
     if (!child || !parent || !inside)
         return ES_ERR_INVALID;
@@ -283,6 +283,70 @@ int path_is_inside(const char* child, const char* parent, int* inside)
 cleanup:
     free(child_w);
     free(parent_w);
+
+    return rc;
+}
+
+int es_validate_rel_path(const char* p)
+{
+    if (!p)
+        return ES_ERR_INVALID;
+
+    size_t len = strlen(p);
+
+    if (p[0] == '\0')
+        return ES_ERR_INVALID;
+
+    if (p[0] == '/')
+        return ES_ERR_INVALID;
+
+    /* only a whole "." or ".." component is bad, ".gitignore" is a normal file */
+    if (strcmp(p, ".") == 0 || strcmp(p, "..") == 0 ||
+        strncmp(p, "./", 2) == 0 || strncmp(p, "../", 3) == 0)
+        return ES_ERR_INVALID;
+
+    if (p[len - 1] == '/')
+        return ES_ERR_INVALID;
+
+    if (strchr(p, ':') || strchr(p, '\\'))
+        return ES_ERR_INVALID;
+
+    if (strstr(p, "//") || strstr(p, "/../") || strstr(p, "/./"))
+        return ES_ERR_INVALID;
+
+    if (len >= 3 && strcmp(p + len - 3, "/..") == 0)
+        return ES_ERR_INVALID;
+
+    if (len >= 2 && strcmp(p + len - 2, "/.") == 0)
+        return ES_ERR_INVALID;
+
+    return ES_OK;
+}
+
+int es_create_dir(const char* path)
+{
+    if (!path)
+        return ES_ERR_INVALID;
+    
+    wchar_t* path_wide = NULL;
+    int rc = ES_OK;
+
+    rc = es_utf8_to_wide(path, &path_wide);
+    if (rc != ES_OK)
+        return rc;
+    
+    if (!CreateDirectoryW(path_wide, NULL))
+    {
+        DWORD err = GetLastError();
+        if (err != ERROR_ALREADY_EXISTS)
+        {
+            rc = es_map_win_error(err);
+            goto cleanup;
+        }
+    }
+
+cleanup:
+    free(path_wide);
 
     return rc;
 }

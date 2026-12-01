@@ -39,6 +39,9 @@ int es_backup(const char* repo, const char* source,
     es_progress_fn progress, void* user, volatile int* cancel,
     char out_snapshot_id[32]);
 
+int es_list(const char* repo, es_str_list_t* out);
+int es_restore(const char* repo, const char* snapshot_id, const char* target,
+               es_progress_fn progress, void* user, volatile int* cancel);
 #ifdef __cplusplus
 }
 #endif

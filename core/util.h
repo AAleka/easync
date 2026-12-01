@@ -15,12 +15,13 @@ int es_wide_to_utf8(const wchar_t* s, char** out);
 int es_path_join(const char* a, const char* b, char** out);
 void es_hex(const uint8_t* bytes, size_t n, char* out);
 
-int validate_object_id(const char* id);
-int validate_snapshot_id(const char* id);
+int es_validate_object_id(const char* id);
+int es_validate_snapshot_id(const char* id);
 
 int es_map_win_error(unsigned long err);
-
-int path_is_inside(const char* child, const char* parent, int* inside);
+int es_path_is_inside(const char* child, const char* parent, int* inside);
+int es_validate_rel_path(const char* p);
+int es_create_dir(const char* path);
 
 #ifdef __cplusplus
 }

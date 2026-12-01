@@ -22,6 +22,16 @@ typedef struct {
     const char*     current_path;
 } backup_ctx;
 
+#define ES_RESTORE_TMP_SUFFIX ".vstmp"
+
+typedef struct {
+    es_storage_t*   st;
+    es_progress_fn  progress;  /* caller's fn, may be NULL */
+    void*           user;      /* caller's pointer, passed back to progress */
+    volatile int*   cancel;    /* caller's flag, may be NULL */
+    uint64_t        done, total;
+} restore_ctx;
+
 
 const char* es_version(void)
 {
@@ -62,6 +72,238 @@ static int backup_chunk(void* user, const void* data, size_t n)
     ctx->done += n;
     if (ctx->progress)
         ctx->progress(ctx->user, ctx->done, ctx->total, ctx->current_path);
+
+    return rc;
+}
+
+static int validate_target_dir(const char* target)
+{
+    if (!target || !*target)
+        return ES_ERR_INVALID;
+
+    wchar_t *target_wide = NULL, *pattern = NULL;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    int rc = es_utf8_to_wide(target, &target_wide);
+    if (rc != ES_OK)
+        return rc;
+    
+    unsigned long attrs = GetFileAttributesW(target_wide);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+
+        if (err != ERROR_FILE_NOT_FOUND &&
+            err != ERROR_PATH_NOT_FOUND)
+        {
+            rc = es_map_win_error(err);
+            goto cleanup;
+        }
+
+        if (!CreateDirectoryW(target_wide, NULL))
+        {
+            rc = es_map_win_error(GetLastError());
+            goto cleanup;
+        }
+
+        rc = ES_OK;
+        goto cleanup;
+    }
+
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        rc = ES_ERR_INVALID;
+        goto cleanup;
+    }
+
+    size_t len = wcslen(target_wide);
+
+    pattern = malloc((len + 3) * sizeof(wchar_t));
+    if (!pattern)
+    {
+        rc = ES_ERR_NOMEM;
+        goto cleanup;
+    }
+
+    wcscpy_s(pattern, len + 3, target_wide);
+    if (target_wide[len - 1] == L'\\' || target_wide[len - 1] == L'/')
+        wcscat_s(pattern, len + 3, L"*");
+    else
+        wcscat_s(pattern, len + 3, L"\\*");
+
+    WIN32_FIND_DATAW data;
+    h = FindFirstFileW(pattern, &data);
+
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+
+        if (err == ERROR_FILE_NOT_FOUND)
+        {
+            rc = ES_OK;
+            goto cleanup;
+        }
+
+        rc = es_map_win_error(err);
+        goto cleanup;
+    }
+
+    do {
+        if (wcscmp(data.cFileName, L".") == 0 ||
+            wcscmp(data.cFileName, L"..") == 0)
+            continue;
+
+        rc = ES_ERR_INVALID;
+        break;
+
+    }
+    while (FindNextFileW(h, &data));
+
+    if (rc == ES_OK)
+    {
+        DWORD err = GetLastError();
+        if (err != ERROR_NO_MORE_FILES)
+            rc = es_map_win_error(err);
+    }
+
+cleanup:
+    if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    free(target_wide);
+    free(pattern);
+
+    return rc;
+}
+
+static int write_all(HANDLE h, const void* data, size_t size)
+{
+    if (h == INVALID_HANDLE_VALUE || (!data && size))
+        return ES_ERR_INVALID;
+
+    const uint8_t* buf = (const uint8_t*) data;
+    size_t written_total = 0;
+    while (written_total < size)
+    {
+        DWORD written = 0;
+        DWORD piece = (size - written_total > MAXDWORD) ? MAXDWORD : (DWORD)(size - written_total);
+        if (!WriteFile(h, buf + written_total, piece, &written, NULL))
+            return es_map_win_error(GetLastError());
+
+        if (written == 0)
+            return ES_ERR_IO;
+
+        written_total += written;
+    }
+
+    return ES_OK;
+}
+
+/* chunks -> <path>.vstmp, every chunk re-hashed against its id, then renamed into place */
+static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, const char* final_path)
+{
+    if (!ctx || !entry || !final_path)
+        return ES_ERR_INVALID;
+
+    int rc = ES_OK, created = 0;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    char* tmp_path = NULL;
+    wchar_t *tmp_wide = NULL, *final_wide = NULL;
+    void* data = NULL;
+    size_t size = 0;
+    uint64_t written_total = 0;
+    char out_hex[ES_HASH_HEX_LEN + 1];
+
+    size_t len = strlen(final_path);
+    tmp_path = malloc(len + sizeof(ES_RESTORE_TMP_SUFFIX));
+    if (!tmp_path)
+        return ES_ERR_NOMEM;
+    memcpy(tmp_path, final_path, len);
+    memcpy(tmp_path + len, ES_RESTORE_TMP_SUFFIX, sizeof(ES_RESTORE_TMP_SUFFIX));
+
+    rc = es_utf8_to_wide(tmp_path, &tmp_wide);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    rc = es_utf8_to_wide(final_path, &final_wide);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    h = CreateFileW(tmp_wide, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        rc = es_map_win_error(GetLastError());
+        goto cleanup;
+    }
+    created = 1;
+
+    for (size_t i = 0; i < entry->chunk_count; ++i)
+    {
+        if (ctx->cancel && *ctx->cancel)
+        {
+            rc = ES_ERR_CANCELLED;
+            goto cleanup;
+        }
+
+        rc = ctx->st->get_object(ctx->st->ctx, entry->ids[i], &data, &size);
+        if (rc != ES_OK)
+        {
+            rc = (rc == ES_ERR_NOT_FOUND) ? ES_ERR_CORRUPT : rc;
+            goto cleanup;
+        }
+
+        rc = es_hash(data, size, out_hex);
+        if (rc != ES_OK)
+            goto cleanup;
+
+        if (strcmp(out_hex, entry->ids[i]) != 0)
+        {
+            rc = ES_ERR_CORRUPT;
+            goto cleanup;
+        }
+
+        rc = write_all(h, data, size);
+        if (rc != ES_OK)
+            goto cleanup;
+
+        free(data);
+        data = NULL;
+
+        written_total += size;
+        ctx->done += size;
+        if (ctx->progress)
+            ctx->progress(ctx->user, ctx->done, ctx->total, entry->info.rel_path);
+    }
+
+    if (written_total != entry->info.size)
+    {
+        rc = ES_ERR_CORRUPT;
+        goto cleanup;
+    }
+
+    /* after the last WriteFile, otherwise the write bumps mtime again */
+    FILETIME ft;
+    ft.dwLowDateTime  = (DWORD)(entry->info.mtime & 0xFFFFFFFF);
+    ft.dwHighDateTime = (DWORD)(entry->info.mtime >> 32);
+    if (!SetFileTime(h, NULL, NULL, &ft))
+    {
+        rc = es_map_win_error(GetLastError());
+        goto cleanup;
+    }
+
+    CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
+
+    /* no MOVEFILE_REPLACE_EXISTING: a duplicate path in the manifest must fail */
+    if (!MoveFileExW(tmp_wide, final_wide, MOVEFILE_WRITE_THROUGH))
+    {
+        rc = es_map_win_error(GetLastError());
+        goto cleanup;
+    }
+    created = 0;
+
+cleanup:
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (created) DeleteFileW(tmp_wide);
+    free(data);
+    free(tmp_path);
+    free(tmp_wide);
+    free(final_wide);
 
     return rc;
 }
@@ -124,7 +366,7 @@ int es_backup(const char* repo, const char* source,
     ctx.user = user;
 
     es_file_list_init(&files);
-    rc = path_is_inside(repo, source, &inside);
+    rc = es_path_is_inside(repo, source, &inside);
     if (rc != ES_OK)
         goto cleanup;
     else if (inside)
@@ -197,6 +439,117 @@ cleanup:
     es_file_list_free(&files);
     if (stor.close) stor.close(stor.ctx);
     free(buf);
+
+    return rc;
+}
+
+int es_list(const char* repo, es_str_list_t* out)
+{
+    if (!repo || !out)
+        return ES_ERR_INVALID;
+
+    es_str_list_init(out);
+
+    int rc = ES_OK;
+    es_storage_t stor = {0};
+    rc = es_local_open(repo, &stor);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    rc = stor.list_snapshots(stor.ctx, out);
+
+cleanup:
+    if (stor.close) stor.close(stor.ctx);
+    if (rc != ES_OK) es_str_list_free(out);
+
+    return rc;
+}
+
+int es_restore(const char* repo, const char* snapshot_id, const char* target,
+               es_progress_fn progress, void* user, volatile int* cancel)
+{
+    if (!repo || !target)
+        return ES_ERR_INVALID;
+
+    int rc = ES_OK, inside = 1;
+    es_storage_t stor = {0};
+    void* data = NULL;
+    size_t size = 0;
+    es_manifest_t* man = NULL;
+    restore_ctx ctx = {0};
+    ctx.cancel = cancel;
+    ctx.progress = progress;
+    ctx.user = user;
+
+    rc = es_validate_snapshot_id(snapshot_id);
+    if (rc != ES_OK)
+        return rc;
+
+    rc = es_path_is_inside(target, repo, &inside);
+    if (rc != ES_OK)
+        return rc;
+    else if (inside)
+        return ES_ERR_INVALID;
+
+    rc = es_local_open(repo, &stor);
+    if (rc != ES_OK)
+        goto cleanup;
+    ctx.st = &stor;
+
+    rc = stor.get_snapshot(stor.ctx, snapshot_id, &data, &size);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    rc = es_manifest_parse(data, size, &man);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    /* validate everything before the first write: entry #500 being "../x" must not leave 499 files behind */
+    for (size_t i = 0; i < man->count; ++i)
+    {
+        rc = es_validate_rel_path(man->items[i].info.rel_path);
+        if (rc != ES_OK)
+        {
+            rc = ES_ERR_CORRUPT;
+            goto cleanup;
+        }
+
+        ctx.total += man->items[i].info.size;
+    }
+
+    rc = validate_target_dir(target);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    for (size_t i = 0; i < man->count; ++i)
+    {
+        char* full_path = NULL;
+        rc = es_path_join(target, man->items[i].info.rel_path, &full_path);
+        if (rc != ES_OK)
+            goto cleanup;
+
+        if (man->items[i].info.is_dir)
+        {
+            /* manifest is sorted, so a missing parent means a broken manifest */
+            rc = es_create_dir(full_path);
+            if (rc == ES_ERR_NOT_FOUND)
+                rc = ES_ERR_CORRUPT;
+        }
+        else
+            rc = restore_file(&ctx, &man->items[i], full_path);
+
+        free(full_path);
+        if (rc != ES_OK)
+            goto cleanup;
+    }
+
+    if (ctx.cancel && *ctx.cancel)
+        rc = ES_ERR_CANCELLED;
+
+cleanup:
+    es_manifest_free(man);
+    if (stor.close) stor.close(stor.ctx);
+    free(data);
 
     return rc;
 }
