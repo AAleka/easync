@@ -34,6 +34,7 @@ typedef enum
 typedef struct es_error_info
 {
     es_fail_kind kind;
+    char         snapshot[32];      /* snapshot the failure was found in, "" if none */
     char         path[512];         /* manifest path, may be truncated, "" if none */
     char         object_id[65];     /* ES_HASH_HEX_LEN + 1, "" if not about an object */
 } es_error_info_t;
@@ -57,7 +58,7 @@ typedef void (*es_progress_fn)(void *user, uint64_t done_bytes,
     uint64_t total_bytes, const char* current_path);
 int es_backup(const char* repo, const char* source, 
     es_progress_fn progress, void* user, volatile int* cancel,
-    char out_snapshot_id[32], int verify);
+    char out_snapshot_id[32], int verify, es_error_info_t* err);
 
 int es_list(const char* repo, es_str_list_t* out);
 int es_restore(const char* repo, const char* snapshot_id, const char* target,

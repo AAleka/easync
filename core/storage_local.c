@@ -537,6 +537,53 @@ static int es_local_close(void* ctx)
     return ES_OK;
 }
 
+/* leftovers of a crashed or cancelled write. Best effort: a repo on read-only media
+   must still open for restore, and junk in tmp/ is harmless.
+   Assumes one process per repo: a file another process just closed but hasn't renamed
+   yet would be deleted, failing that write (never corrupting the repo, since nothing
+   points to a tmp/ file). Files still open there can't be deleted: share mode 0. */
+static void clean_tmp_dir(const char* tmp_dir)
+{
+    char *pattern = NULL, *name = NULL, *path = NULL;
+    wchar_t *pattern_wide = NULL, *path_wide = NULL;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = INVALID_HANDLE_VALUE;
+
+    if (es_path_join(tmp_dir, "*", &pattern) != ES_OK)
+        goto cleanup;
+    if (es_utf8_to_wide(pattern, &pattern_wide) != ES_OK)
+        goto cleanup;
+
+    h = FindFirstFileW(pattern_wide, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        goto cleanup;
+
+    do
+    {
+        /* only plain files: we never create folders or links in tmp/ */
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+            continue;
+
+        if (es_wide_to_utf8(fd.cFileName, &name) != ES_OK)
+            continue;
+        if (es_path_join(tmp_dir, name, &path) == ES_OK &&
+            es_utf8_to_wide(path, &path_wide) == ES_OK)
+            DeleteFileW(path_wide);
+
+        free(name);
+        free(path);
+        free(path_wide);
+        name = NULL;
+        path = NULL;
+        path_wide = NULL;
+    } while (FindNextFileW(h, &fd));
+
+cleanup:
+    if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    free(pattern);
+    free(pattern_wide);
+}
+
 int es_local_open(const char* repo_path, es_storage_t* out)
 {
     if (!repo_path || out == NULL)
@@ -607,6 +654,8 @@ int es_local_open(const char* repo_path, es_storage_t* out)
 
     c->tmp_dir = subdirs[2];
     subdirs[2] = NULL;
+
+    clean_tmp_dir(c->tmp_dir);
 
     out->ctx = c;
     out->get_object = es_local_get_object;

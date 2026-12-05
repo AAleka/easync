@@ -30,6 +30,7 @@ typedef struct {
     void*           user;      /* caller's pointer, passed back to progress */
     volatile int*   cancel;    /* caller's flag, may be NULL */
     uint64_t        done, total;
+    const char*     snapshot_id;
     es_error_info_t* err;      /* caller's struct, may be NULL */
 } restore_ctx;
 
@@ -218,12 +219,14 @@ static int write_all(HANDLE h, const void* data, size_t size)
 }
 
 /* first failure wins: later ones are usually knock-on effects */
-static void set_fail(es_error_info_t* err, es_fail_kind kind, const char* path, const char* id)
+static void set_fail(es_error_info_t* err, es_fail_kind kind, const char* snapshot,
+                     const char* path, const char* id)
 {
     if (!err || err->kind != ES_FAIL_NONE)
         return;
 
     err->kind = kind;
+    snprintf(err->snapshot, sizeof(err->snapshot), "%s", snapshot ? snapshot : "");
     snprintf(err->path, sizeof(err->path), "%s", path ? path : "");
     snprintf(err->object_id, sizeof(err->object_id), "%s", id ? id : "");
 }
@@ -280,7 +283,7 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
             /* only "not there" is the repo's fault; NOMEM / IO stay what they are */
             if (rc == ES_ERR_NOT_FOUND)
             {
-                set_fail(ctx->err, ES_FAIL_MISSING, entry->info.rel_path, entry->ids[i]);
+                set_fail(ctx->err, ES_FAIL_MISSING, ctx->snapshot_id, entry->info.rel_path, entry->ids[i]);
                 rc = ES_ERR_CORRUPT;
             }
             goto cleanup;
@@ -292,7 +295,7 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
 
         if (strcmp(out_hex, entry->ids[i]) != 0)
         {
-            set_fail(ctx->err, ES_FAIL_HASH, entry->info.rel_path, entry->ids[i]);
+            set_fail(ctx->err, ES_FAIL_HASH, ctx->snapshot_id, entry->info.rel_path, entry->ids[i]);
             rc = ES_ERR_CORRUPT;
             goto cleanup;
         }
@@ -312,7 +315,7 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
 
     if (written_total != entry->info.size)
     {
-        set_fail(ctx->err, ES_FAIL_SIZE, entry->info.rel_path, NULL);
+        set_fail(ctx->err, ES_FAIL_SIZE, ctx->snapshot_id, entry->info.rel_path, NULL);
         rc = ES_ERR_CORRUPT;
         goto cleanup;
     }
@@ -411,8 +414,12 @@ static int get_system_time(char utc_time[17])
 
 int es_backup(const char* repo, const char* source, 
     es_progress_fn progress, void* user, volatile int* cancel,
-    char out_snapshot_id[32], int verify)
+    char out_snapshot_id[32], int verify, es_error_info_t* err)
 {
+    /* before any return: a reused struct must not show an old failure */
+    if (err)
+        memset(err, 0, sizeof(*err));
+
     if (!repo || !source || !out_snapshot_id)
         return ES_ERR_INVALID;
 
@@ -453,17 +460,30 @@ int es_backup(const char* repo, const char* source,
         goto cleanup;
     ctx.st = &stor;
 
+    /* fast mode copies chunk ids from the newest snapshot, so a damaged one stops the
+       backup instead of being skipped silently. --verify never reads it: that's the way past */
     if (!verify)
     {
         rc = stor.list_snapshots(stor.ctx, &str_list);
-        if (rc == ES_OK && str_list.count)
+        if (rc != ES_OK)
+            goto cleanup;
+
+        if (str_list.count)
         {
-            rc = stor.get_snapshot(stor.ctx, str_list.items[str_list.count-1], &prev_data, &prev_size);
+            const char* prev_id = str_list.items[str_list.count - 1];
+            rc = stor.get_snapshot(stor.ctx, prev_id, &prev_data, &prev_size);
             if (rc == ES_OK)
-                es_manifest_parse(prev_data, prev_size, &prev_man);
+                rc = es_manifest_parse(prev_data, prev_size, &prev_man);
             free(prev_data);
             prev_data = NULL;
             prev_size = 0;
+
+            if (rc != ES_OK)
+            {
+                if (rc == ES_ERR_CORRUPT)
+                    set_fail(err, ES_FAIL_MANIFEST, prev_id, NULL, NULL);
+                goto cleanup;
+            }
         }
 
         if (prev_man && strcmp(prev_man->source, full_source) != 0)
@@ -599,6 +619,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
     ctx.progress = progress;
     ctx.user = user;
     ctx.err = err;
+    ctx.snapshot_id = snapshot_id;
 
     rc = es_validate_snapshot_id(snapshot_id);
     if (rc != ES_OK)
@@ -623,7 +644,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
     if (rc != ES_OK)
     {
         if (rc == ES_ERR_CORRUPT)
-            set_fail(err, ES_FAIL_MANIFEST, NULL, NULL);
+            set_fail(err, ES_FAIL_MANIFEST, snapshot_id, NULL, NULL);
         goto cleanup;
     }
 
@@ -633,7 +654,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
         rc = es_validate_rel_path(man->items[i].info.rel_path);
         if (rc != ES_OK)
         {
-            set_fail(err, ES_FAIL_PATH, man->items[i].info.rel_path, NULL);
+            set_fail(err, ES_FAIL_PATH, snapshot_id, man->items[i].info.rel_path, NULL);
             rc = ES_ERR_CORRUPT;
             goto cleanup;
         }
@@ -658,7 +679,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
             rc = es_create_dir(full_path);
             if (rc == ES_ERR_NOT_FOUND)
             {
-                set_fail(err, ES_FAIL_MANIFEST, man->items[i].info.rel_path, NULL);
+                set_fail(err, ES_FAIL_MANIFEST, snapshot_id, man->items[i].info.rel_path, NULL);
                 rc = ES_ERR_CORRUPT;
             }
         }

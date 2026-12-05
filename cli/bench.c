@@ -271,7 +271,7 @@ int cmd_bench(const char* workdir, int small, int keep)
     print_row("hash only", now_seconds() - t, bytes);
 
     t = now_seconds();
-    rc = es_backup(repo, src, NULL, NULL, NULL, id_full, 0);
+    rc = es_backup(repo, src, NULL, NULL, NULL, id_full, 0, NULL);
     if (rc != ES_OK)
         goto cleanup;
     print_row("backup (first, full)", now_seconds() - t, bytes);
@@ -279,14 +279,14 @@ int cmd_bench(const char* workdir, int small, int keep)
     /* snapshot ids have 1 s resolution */
     Sleep(1100);
     t = now_seconds();
-    rc = es_backup(repo, src, NULL, NULL, NULL, id_tmp, 0);
+    rc = es_backup(repo, src, NULL, NULL, NULL, id_tmp, 0, NULL);
     if (rc != ES_OK)
         goto cleanup;
     print_row("backup (unchanged)", now_seconds() - t, bytes);
 
     Sleep(1100);
     t = now_seconds();
-    rc = es_backup(repo, src, NULL, NULL, NULL, id_tmp, 1);
+    rc = es_backup(repo, src, NULL, NULL, NULL, id_tmp, 1, NULL);
     if (rc != ES_OK)
         goto cleanup;
     print_row("backup (unchanged, verify)", now_seconds() - t, bytes);

@@ -448,18 +448,37 @@ static void print_summary(const progress_state* st)
     printf("%s in %s (%.1f s, avg %s/s)\n", size_buf, time_buf, (double)ms / 1000.0, speed_buf);
 }
 
+/* only the lines that apply */
+static void print_fail(const es_error_info_t* err)
+{
+    if (err->kind == ES_FAIL_NONE)
+        return;
+
+    if (err->snapshot[0] != '\0')
+        fprintf(stderr, "  snapshot: %s\n", err->snapshot);
+    if (err->path[0] != '\0')
+        fprintf(stderr, "  file:     %s\n", err->path);
+    fprintf(stderr, "  reason:   %s\n", es_fail_kind_str(err->kind));
+    if (err->object_id[0] != '\0')
+        fprintf(stderr, "  object:   %s\n", err->object_id);
+}
+
 static int cmd_backup(const char* source, const char* repo, int verify)
 {
     int rc = ES_OK;
     char id[32];
     progress_state st;
+    es_error_info_t err;
 
     progress_start(&st);
-    rc = es_backup(repo, source, print_progress, &st, NULL, id, verify);
+    rc = es_backup(repo, source, print_progress, &st, NULL, id, verify, &err);
     printf("\n");
     if (rc != ES_OK)
     {
         fprintf(stderr, "backup failed: %s\n", es_strerr(rc));
+        print_fail(&err);
+        if (err.kind == ES_FAIL_MANIFEST)
+            fprintf(stderr, "use --verify to back up without reading the damaged snapshot\n");
         return 1;
     }
 
@@ -501,14 +520,7 @@ static int cmd_restore(const char* repo, const char* snapshot, const char* targe
     if (rc != ES_OK)
     {
         fprintf(stderr, "restore failed: %s\n", es_strerr(rc));
-        if (err.kind != ES_FAIL_NONE)
-        {
-            if (err.path[0] != '\0')
-                fprintf(stderr, "  file:   %s\n", err.path);
-            fprintf(stderr, "  reason: %s\n", es_fail_kind_str(err.kind));
-            if (err.object_id[0] != '\0')
-                fprintf(stderr, "  object: %s\n", err.object_id);
-        }
+        print_fail(&err);
         return 1;
     }
 
