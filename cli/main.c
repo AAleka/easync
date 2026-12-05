@@ -9,6 +9,7 @@
 #include "scanner.h"
 #include "hash.h"
 #include "storage.h"
+#include "bench.h"
 
 static void print_help(void);
 static int cmd_scan(const char* dir);
@@ -31,6 +32,8 @@ static int cmd_restore(const char* repo, const char* snapshot, const char* targe
 enum
 {
     OPT_VERIFY = 1u << 0,
+    OPT_SMALL  = 1u << 1,
+    OPT_KEEP   = 1u << 2,
 };
 
 typedef struct
@@ -43,6 +46,8 @@ typedef struct
 static const option_t options[] =
 {
     { "--verify", OPT_VERIFY, "re-read and hash every file, even unchanged ones" },
+    { "--small",  OPT_SMALL,  "16x less data (~70 MB) for a quick run" },
+    { "--keep",   OPT_KEEP,   "don't delete <workdir> afterwards" },
 };
 
 static int run_scan(char** args, unsigned opts)    { (void)opts; return cmd_scan(args[0]); }
@@ -51,6 +56,7 @@ static int run_init(char** args, unsigned opts)    { (void)opts; return cmd_init
 static int run_backup(char** args, unsigned opts)  { return cmd_backup(args[0], args[1], (opts & OPT_VERIFY) != 0); }
 static int run_list(char** args, unsigned opts)    { (void)opts; return cmd_list(args[0]); }
 static int run_restore(char** args, unsigned opts) { (void)opts; return cmd_restore(args[0], args[1], args[2]); }
+static int run_bench(char** args, unsigned opts)   { return cmd_bench(args[0], (opts & OPT_SMALL) != 0, (opts & OPT_KEEP) != 0); }
 
 typedef struct
 {
@@ -70,6 +76,8 @@ static const command_t commands[] =
     { "backup",  "<source> <repo>",            2, OPT_VERIFY, "back up <source>; skips files with unchanged size+mtime", run_backup },
     { "list",    "<repo>",                     1, 0,          "list the snapshots in <repo>",                     run_list },
     { "restore", "<repo> <snapshot> <target>", 3, 0,          "restore a snapshot into a new or empty folder",    run_restore },
+    { "bench",   "<workdir>",                  1, OPT_SMALL | OPT_KEEP,
+                                                              "time hash, backup and restore on ~1 GB of generated data", run_bench },
 };
 
 static int is_help_flag(const char* s)
