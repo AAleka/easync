@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define WIN32_LEAN_AND_MEAN 1
@@ -698,6 +699,235 @@ cleanup:
     es_manifest_free(man);
     if (stor.close) stor.close(stor.ctx);
     free(data);
+
+    return rc;
+}
+
+/* one use of an object: which snapshot and file need it, and how big it should be */
+typedef struct {
+    const char* id;
+    const char* snapshot;
+    const char* path;
+    uint64_t    len;
+} verify_ref;
+
+/* by id so each object is read once; then snapshot + path for a stable report order */
+static int cmp_verify_ref(const void* a, const void* b)
+{
+    const verify_ref* x = a;
+    const verify_ref* y = b;
+    int c = strcmp(x->id, y->id);
+    if (c != 0)
+        return c;
+    c = strcmp(x->snapshot, y->snapshot);
+    if (c != 0)
+        return c;
+    return strcmp(x->path, y->path);
+}
+
+/* chunk j of a file: a full chunk except the last one */
+static uint64_t chunk_len(const es_manifest_entry_t* e, size_t j)
+{
+    uint64_t start = (uint64_t)j * ES_CHUNK_SIZE;
+    if (start >= e->info.size)
+        return 0;
+    return (e->info.size - start < ES_CHUNK_SIZE) ? e->info.size - start : ES_CHUNK_SIZE;
+}
+
+static void report_fail(es_fail_fn on_fail, void* user, es_verify_report_t* rep,
+                        es_fail_kind kind, const char* snapshot, const char* path, const char* id)
+{
+    es_error_info_t fail;
+    memset(&fail, 0, sizeof(fail));
+    set_fail(&fail, kind, snapshot, path, id);
+
+    rep->problems++;
+    if (on_fail)
+        on_fail(user, &fail);
+}
+
+int es_verify(const char* repo, es_progress_fn progress, es_fail_fn on_fail, void* user,
+              volatile int* cancel, es_verify_report_t* report)
+{
+    if (report)
+        memset(report, 0, sizeof(*report));
+
+    if (!repo)
+        return ES_ERR_INVALID;
+
+    int rc = ES_OK;
+    es_storage_t stor = {0};
+    es_str_list_t snaps;
+    es_manifest_t** mans = NULL;
+    verify_ref* refs = NULL;
+    size_t ref_count = 0;
+    void* data = NULL;
+    size_t size = 0;
+    uint64_t done = 0, total = 0;
+    es_verify_report_t rep = {0};
+    char out_hex[ES_HASH_HEX_LEN + 1];
+
+    es_str_list_init(&snaps);
+
+    rc = es_local_open(repo, &stor);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    rc = stor.list_snapshots(stor.ctx, &snaps);
+    if (rc != ES_OK)
+        goto cleanup;
+    rep.snapshots = snaps.count;
+
+    if (snaps.count)
+    {
+        mans = calloc(snaps.count, sizeof(*mans));
+        if (!mans)
+        {
+            rc = ES_ERR_NOMEM;
+            goto cleanup;
+        }
+    }
+
+    /* pass 1: load every snapshot. A broken one is a finding, not a reason to stop */
+    for (size_t i = 0; i < snaps.count; ++i)
+    {
+        if (cancel && *cancel)
+        {
+            rc = ES_ERR_CANCELLED;
+            goto cleanup;
+        }
+
+        rc = stor.get_snapshot(stor.ctx, snaps.items[i], &data, &size);
+        if (rc == ES_OK)
+            rc = es_manifest_parse(data, size, &mans[i]);
+        free(data);
+        data = NULL;
+
+        if (rc == ES_ERR_CORRUPT)
+        {
+            rep.bad_snapshots++;
+            report_fail(on_fail, user, &rep, ES_FAIL_MANIFEST, snaps.items[i], NULL, NULL);
+            rc = ES_OK;
+            continue;
+        }
+        else if (rc != ES_OK)
+            goto cleanup;
+
+        for (size_t j = 0; j < mans[i]->count; ++j)
+        {
+            /* restore refuses the whole snapshot for this, so verify reports it too */
+            if (es_validate_rel_path(mans[i]->items[j].info.rel_path) != ES_OK)
+                report_fail(on_fail, user, &rep, ES_FAIL_PATH, snaps.items[i],
+                            mans[i]->items[j].info.rel_path, NULL);
+            ref_count += mans[i]->items[j].chunk_count;
+        }
+    }
+
+    /* pass 2: every use of every object, sorted so equal ids sit next to each other */
+    if (ref_count)
+    {
+        refs = malloc(ref_count * sizeof(*refs));
+        if (!refs)
+        {
+            rc = ES_ERR_NOMEM;
+            goto cleanup;
+        }
+    }
+
+    size_t n = 0;
+    for (size_t i = 0; i < snaps.count; ++i)
+    {
+        if (!mans[i])
+            continue;
+
+        for (size_t j = 0; j < mans[i]->count; ++j)
+        {
+            const es_manifest_entry_t* e = &mans[i]->items[j];
+            /* never past what pass 1 counted: the analyzer can't see that the counts match */
+            for (size_t k = 0; k < e->chunk_count && n < ref_count; ++k)
+            {
+                refs[n].id = e->ids[k];
+                refs[n].snapshot = snaps.items[i];
+                refs[n].path = e->info.rel_path;
+                refs[n].len = chunk_len(e, k);
+                n++;
+            }
+        }
+    }
+    ref_count = n;
+
+    if (ref_count)
+        qsort(refs, ref_count, sizeof(*refs), cmp_verify_ref);
+
+    for (size_t i = 0; i < ref_count; ++i)
+        if (i == 0 || strcmp(refs[i].id, refs[i - 1].id) != 0)
+            total += refs[i].len;
+
+    /* pass 3: read and re-hash each distinct object once, report every file that uses a bad one */
+    for (size_t i = 0; i < ref_count; )
+    {
+        size_t end = i + 1;
+        while (end < ref_count && strcmp(refs[end].id, refs[i].id) == 0)
+            ++end;
+
+        if (cancel && *cancel)
+        {
+            rc = ES_ERR_CANCELLED;
+            goto cleanup;
+        }
+
+        es_fail_kind kind = ES_FAIL_NONE;
+        rc = stor.get_object(stor.ctx, refs[i].id, &data, &size);
+        if (rc == ES_ERR_NOT_FOUND)
+            kind = ES_FAIL_MISSING;
+        else if (rc != ES_OK)
+            goto cleanup;   /* NOMEM / IO: verify itself can't go on */
+        else
+        {
+            rc = es_hash(data, size, out_hex);
+            free(data);
+            data = NULL;
+            if (rc != ES_OK)
+                goto cleanup;
+            if (strcmp(out_hex, refs[i].id) != 0)
+                kind = ES_FAIL_HASH;
+        }
+        rc = ES_OK;
+        rep.objects++;
+
+        if (kind != ES_FAIL_NONE)
+        {
+            rep.bad_objects++;
+            for (size_t j = i; j < end; ++j)
+            {
+                /* a file with repeated content uses one object several times: report it once */
+                if (j > i && strcmp(refs[j].snapshot, refs[j - 1].snapshot) == 0 &&
+                    strcmp(refs[j].path, refs[j - 1].path) == 0)
+                    continue;
+                report_fail(on_fail, user, &rep, kind, refs[j].snapshot, refs[j].path, refs[j].id);
+            }
+        }
+
+        done += refs[i].len;
+        if (progress)
+            progress(user, done, total, refs[i].path);
+
+        i = end;
+    }
+
+    if (rep.problems)
+        rc = ES_ERR_CORRUPT;
+
+cleanup:
+    if (report)
+        *report = rep;   /* partial counts are still useful after a cancel */
+    for (size_t i = 0; mans && i < snaps.count; ++i)
+        es_manifest_free(mans[i]);
+    free(mans);
+    free(refs);
+    free(data);
+    es_str_list_free(&snaps);
+    if (stor.close) stor.close(stor.ctx);
 
     return rc;
 }

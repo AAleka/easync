@@ -2461,6 +2461,209 @@ static void test_es_backup_corrupt_prev(void)
     remove_tree(root);
 }
 
+/* every chunk identical, so one object is used several times by the same file */
+static int make_zero_file(const char* root, const char* rel, size_t size)
+{
+    char* path = NULL;
+    wchar_t* w = NULL;
+    int ok = es_path_join(root, rel, &path) == ES_OK
+          && es_utf8_to_wide(path, &w) == ES_OK;
+    free(path);
+    if (!ok)
+        return 0;
+
+    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+
+    static const uint8_t block[64 * 1024] = {0};
+    size_t done = 0;
+    while (ok && done < size)
+    {
+        size_t want = size - done < sizeof(block) ? size - done : sizeof(block);
+        unsigned long written = 0;
+        ok = WriteFile(h, block, (DWORD)want, &written, NULL) && written == want;
+        done += want;
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+#define VERIFY_MAX_FAILS 16
+
+typedef struct {
+    progress_rec    prog;   /* first, so record_progress can take the same pointer */
+    size_t          count;
+    es_error_info_t fails[VERIFY_MAX_FAILS];
+} verify_rec;
+
+static void record_fail(void* user, const es_error_info_t* fail)
+{
+    verify_rec* r = user;
+    CHECK(fail->kind != ES_FAIL_NONE);
+    if (r->count < VERIFY_MAX_FAILS)
+        r->fails[r->count] = *fail;
+    r->count++;
+}
+
+/* how many recorded failures match; NULL snapshot / path = any */
+static size_t count_fails(const verify_rec* r, es_fail_kind kind, const char* snapshot, const char* path)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < r->count && i < VERIFY_MAX_FAILS; ++i)
+        if (r->fails[i].kind == kind
+            && (!snapshot || strcmp(r->fails[i].snapshot, snapshot) == 0)
+            && (!path || strcmp(r->fails[i].path, path) == 0))
+            n++;
+    return n;
+}
+
+static int overwrite_object(const char* repo, const char* id, unsigned long size)
+{
+    char rel[128];
+    snprintf(rel, sizeof(rel), "objects/%.2s/%s", id, id);
+    return make_file(repo, rel, size);
+}
+
+static int delete_object(const char* repo, const char* id)
+{
+    char rel[128];
+    snprintf(rel, sizeof(rel), "objects/%.2s/%s", id, id);
+    return delete_file(repo, rel);
+}
+
+static void test_es_verify(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_verify";
+    const char* src  = ES_TEST_DIR "/test_es_verify/src";
+    const char* repo = ES_TEST_DIR "/test_es_verify/repo";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(make_zero_file(src, "zeros.bin", 2u * ES_CHUNK_SIZE));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    /* empty repo: nothing to check, nothing wrong */
+    es_verify_report_t rep;
+    CHECK(es_verify(repo, NULL, NULL, NULL, NULL, &rep) == ES_OK);
+    CHECK(rep.snapshots == 0 && rep.objects == 0 && rep.problems == 0);
+
+    /* two snapshots sharing almost everything; B adds one file */
+    char snap_a[32] = {0}, snap_b[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap_a, 0, NULL) == ES_OK);
+    Sleep(1100);
+    CHECK(make_file(src, "new.txt", 7));
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap_b, 0, NULL) == ES_OK);
+
+    /* clean: every distinct object once (backup set + zeros + new.txt), progress reaches the end */
+    verify_rec rec = {0};
+    CHECK(es_verify(repo, record_progress, record_fail, &rec, NULL, &rep) == ES_OK);
+    CHECK(rep.snapshots == 2);
+    CHECK(rep.objects == BACKUP_OBJECTS + 2);
+    CHECK(rep.problems == 0 && rep.bad_objects == 0 && rep.bad_snapshots == 0);
+    CHECK(rec.count == 0);
+    CHECK(rec.prog.last_done == rec.prog.last_total);
+    CHECK(rec.prog.last_total == BACKUP_BIG + 5 + 3 + 2u * ES_CHUNK_SIZE / 2 + 7);
+
+    /* damage: the object sub/a.txt and dup.txt share, the zero chunk, a big.bin chunk, a snapshot */
+    char id_shared[ES_HASH_HEX_LEN + 1] = {0};
+    char id_zero[ES_HASH_HEX_LEN + 1] = {0};
+    char id_big[ES_HASH_HEX_LEN + 1] = {0};
+    CHECK(snapshot_chunk_id(repo, snap_a, "dup.txt", 0, id_shared));
+    CHECK(snapshot_chunk_id(repo, snap_a, "zeros.bin", 0, id_zero));
+    CHECK(snapshot_chunk_id(repo, snap_a, "big.bin", 0, id_big));
+    CHECK(overwrite_object(repo, id_shared, 4));   /* "xxxx": 5 would rewrite the same bytes */
+    CHECK(overwrite_object(repo, id_zero, 3));
+    CHECK(delete_object(repo, id_big));
+
+    es_storage_t s;
+    const char garbage[] = "not a manifest\n";
+    CHECK(es_local_open(repo, &s) == ES_OK);
+    CHECK(s.put_snapshot(s.ctx, "garbage", garbage, sizeof(garbage) - 1) == ES_OK);
+    s.close(s.ctx);
+
+    /* everything is found in one run, not just the first problem */
+    memset(&rec, 0, sizeof(rec));
+    CHECK(es_verify(repo, record_progress, record_fail, &rec, NULL, &rep) == ES_ERR_CORRUPT);
+    CHECK(rep.snapshots == 3);
+    CHECK(rep.bad_snapshots == 1);
+    CHECK(rep.objects == BACKUP_OBJECTS + 2);
+    CHECK(rep.bad_objects == 3);
+    /* garbage + shared (2 files x 2 snapshots) + zeros (once per snapshot, not per chunk) + big (2) */
+    CHECK(rep.problems == 1 + 4 + 2 + 2);
+    CHECK(rec.count == rep.problems);
+
+    CHECK(count_fails(&rec, ES_FAIL_MANIFEST, "garbage", "") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_HASH, snap_a, "dup.txt") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_HASH, snap_a, "sub/a.txt") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_HASH, snap_b, "dup.txt") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_HASH, snap_b, "sub/a.txt") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_HASH, snap_a, "zeros.bin") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_HASH, snap_b, "zeros.bin") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_MISSING, snap_a, "big.bin") == 1);
+    CHECK(count_fails(&rec, ES_FAIL_MISSING, snap_b, "big.bin") == 1);
+    for (size_t i = 0; i < rec.count && i < VERIFY_MAX_FAILS; ++i)
+    {
+        if (strcmp(rec.fails[i].path, "big.bin") == 0)
+            CHECK_STR_EQ(rec.fails[i].object_id, id_big);
+        else if (strcmp(rec.fails[i].path, "zeros.bin") == 0)
+            CHECK_STR_EQ(rec.fails[i].object_id, id_zero);
+        else if (rec.fails[i].kind == ES_FAIL_HASH)
+            CHECK_STR_EQ(rec.fails[i].object_id, id_shared);
+    }
+
+    /* without callbacks the counts alone still tell */
+    CHECK(es_verify(repo, NULL, NULL, NULL, NULL, &rep) == ES_ERR_CORRUPT);
+    CHECK(rep.problems == 1 + 4 + 2 + 2);
+
+    /* cancel stops it */
+    volatile int cancel = 1;
+    CHECK(es_verify(repo, NULL, NULL, NULL, &cancel, &rep) == ES_ERR_CANCELLED);
+
+    CHECK(es_verify(NULL, NULL, NULL, NULL, NULL, &rep) == ES_ERR_INVALID);
+    CHECK(es_verify(src, NULL, NULL, NULL, NULL, &rep) != ES_OK);   /* not a repo */
+
+    remove_tree(root);
+}
+
+static void test_es_verify_unsafe_path(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_verify_unsafe_path";
+    const char* repo = ES_TEST_DIR "/test_es_verify_unsafe_path/repo";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    /* a snapshot restore would refuse: verify must say so too */
+    es_storage_t s;
+    es_manifest_t* man = NULL;
+    void* buf = NULL;
+    size_t len = 0;
+    es_file_entry_t evil = {0};
+    evil.rel_path = "../escaped.txt";
+    CHECK(es_local_open(repo, &s) == ES_OK);
+    CHECK(es_manifest_create("C:/src", MAN_CREATED, &man) == ES_OK);
+    CHECK(es_manifest_add_entry(man, &evil) == ES_OK);
+    CHECK(es_manifest_serialize(man, &buf, &len) == ES_OK);
+    CHECK(s.put_snapshot(s.ctx, "evil", buf, len) == ES_OK);
+    es_manifest_free(man);
+    free(buf);
+    s.close(s.ctx);
+
+    verify_rec rec = {0};
+    es_verify_report_t rep;
+    CHECK(es_verify(repo, NULL, record_fail, &rec, NULL, &rep) == ES_ERR_CORRUPT);
+    CHECK(rep.problems == 1);
+    CHECK(count_fails(&rec, ES_FAIL_PATH, "evil", "../escaped.txt") == 1);
+
+    remove_tree(root);
+}
+
 static void test_es_restore_invalid(void)
 {
     const char* root = ES_TEST_DIR "/test_es_restore_invalid";
@@ -2776,6 +2979,8 @@ int main(int argc, char** argv)
         TEST(test_es_restore_cancel),
         TEST(test_es_backup_killed_keeps_old),
         TEST(test_es_backup_corrupt_prev),
+        TEST(test_es_verify),
+        TEST(test_es_verify_unsafe_path),
         TEST(test_es_restore_invalid),
         TEST(test_es_backup_incremental),
         TEST(test_es_backup_incremental_source),
