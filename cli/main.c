@@ -19,150 +19,236 @@ static int cmd_init_local(const char* path);
 
 static void print_progress(void* user, uint64_t done_bytes,
     uint64_t total_bytes, const char* current_path);
-static int cmd_backup(const char* source, const char* repo);
+static int cmd_backup(const char* source, const char* repo, int verify);
 
 static int cmd_list(const char* repo);
 
 static int cmd_restore(const char* repo, const char* snapshot, const char* target);
 
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+#define MAX_ARGS 3
+
+enum
+{
+    OPT_VERIFY = 1u << 0,
+};
+
+typedef struct
+{
+    const char* name;
+    unsigned    bit;
+    const char* help;
+} option_t;
+
+static const option_t options[] =
+{
+    { "--verify", OPT_VERIFY, "re-read and hash every file, even unchanged ones" },
+};
+
+static int run_scan(char** args, unsigned opts)    { (void)opts; return cmd_scan(args[0]); }
+static int run_hash(char** args, unsigned opts)    { (void)opts; return cmd_hash(args[0]); }
+static int run_init(char** args, unsigned opts)    { (void)opts; return cmd_init_local(args[0]); }
+static int run_backup(char** args, unsigned opts)  { return cmd_backup(args[0], args[1], (opts & OPT_VERIFY) != 0); }
+static int run_list(char** args, unsigned opts)    { (void)opts; return cmd_list(args[0]); }
+static int run_restore(char** args, unsigned opts) { (void)opts; return cmd_restore(args[0], args[1], args[2]); }
+
+typedef struct
+{
+    const char* name;
+    const char* args;
+    int         nargs;
+    unsigned    opts;
+    const char* help;
+    int         (*run)(char** args, unsigned opts);
+} command_t;
+
+static const command_t commands[] =
+{
+    { "scan",    "<dir>",                      1, 0,          "list what a backup of <dir> would see",            run_scan },
+    { "hash",    "<file>",                     1, 0,          "print index, size and hash of each 1 MiB chunk",   run_hash },
+    { "init",    "<repo>",                     1, 0,          "create an empty repository",                       run_init },
+    { "backup",  "<source> <repo>",            2, OPT_VERIFY, "back up <source>; skips files with unchanged size+mtime", run_backup },
+    { "list",    "<repo>",                     1, 0,          "list the snapshots in <repo>",                     run_list },
+    { "restore", "<repo> <snapshot> <target>", 3, 0,          "restore a snapshot into a new or empty folder",    run_restore },
+};
+
+static int is_help_flag(const char* s)
+{
+    return strcmp(s, "--help") == 0 || strcmp(s, "-h") == 0;
+}
+
+static const command_t* find_command(const char* name)
+{
+    for (size_t i = 0; i < ARRAY_LEN(commands); ++i)
+        if (strcmp(commands[i].name, name) == 0)
+            return &commands[i];
+    return NULL;
+}
+
+static const option_t* find_option(const char* name)
+{
+    for (size_t i = 0; i < ARRAY_LEN(options); ++i)
+        if (strcmp(options[i].name, name) == 0)
+            return &options[i];
+    return NULL;
+}
+
+/* "backup <source> <repo> [--verify]", returns the number of chars printed */
+static int print_synopsis(FILE* f, const command_t* c)
+{
+    int n = fprintf(f, "%s %s", c->name, c->args);
+    for (size_t i = 0; i < ARRAY_LEN(options); ++i)
+        if (c->opts & options[i].bit)
+            n += fprintf(f, " [%s]", options[i].name);
+    return n;
+}
+
+static void print_options(FILE* f, const command_t* c, int indent)
+{
+    for (size_t i = 0; i < ARRAY_LEN(options); ++i)
+        if (c->opts & options[i].bit)
+            fprintf(f, "%*s%-10s %s\n", indent, "", options[i].name, options[i].help);
+}
+
+static void print_command_help(FILE* f, const command_t* c)
+{
+    fprintf(f, "usage: easync_cli ");
+    print_synopsis(f, c);
+    fprintf(f, "\n\n%s\n", c->help);
+    if (c->opts)
+    {
+        fprintf(f, "\noptions:\n");
+        print_options(f, c, 2);
+    }
+}
+
+/* Parses argv[2..] for command c: options may appear anywhere, "--" ends
+   them (for a path starting with '-'), -h/--help prints the command's help. */
+static int run_command(const command_t* c, int argc, char** argv)
+{
+    char* args[MAX_ARGS] = {0};
+    int nargs = 0, options_done = 0;
+    unsigned opts = 0;
+
+    for (int i = 2; i < argc; ++i)
+    {
+        const char* a = argv[i];
+
+        if (!options_done && strcmp(a, "--") == 0)
+        {
+            options_done = 1;
+            continue;
+        }
+
+        /* a lone "-" is a (strange) path, not an option */
+        if (!options_done && a[0] == '-' && a[1] != '\0')
+        {
+            if (is_help_flag(a))
+            {
+                print_command_help(stdout, c);
+                return 0;
+            }
+
+            const option_t* o = find_option(a);
+            if (!o || !(c->opts & o->bit))
+            {
+                fprintf(stderr, "unknown option '%s' for '%s'\n\n", a, c->name);
+                print_command_help(stderr, c);
+                return 1;
+            }
+            opts |= o->bit;
+            continue;
+        }
+
+        if (nargs == c->nargs)
+        {
+            fprintf(stderr, "too many arguments for '%s' (unexpected '%s')\n\n", c->name, a);
+            print_command_help(stderr, c);
+            return 1;
+        }
+        args[nargs++] = argv[i];
+    }
+
+    if (nargs < c->nargs)
+    {
+        fprintf(stderr, "missing arguments for '%s': expected %s\n\n", c->name, c->args);
+        print_command_help(stderr, c);
+        return 1;
+    }
+
+    return c->run(args, opts);
+}
+
 int main(int argc, char** argv)
 {
     SetConsoleCP(CP_UTF8);
 
-    if (argc > 1)
+    if (argc < 2)
     {
-        if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)
-        {
-            print_help();
-            return 0;
-        }
-        else if(strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0)
-        {
-            printf("easync version %s\n", es_version());
-            return 0;
-        }
-
-        if (strcmp(argv[1], "scan") == 0)
-        {
-            if (argc != 3)
-            {
-                if (argc == 2)
-                    fprintf(stderr, "missing argument <dir> for 'scan'\n");
-                else
-                    fprintf(stderr, "extra arguments for 'scan'\n");
-
-                print_help();
-                return 1;
-            }
-
-            return cmd_scan(argv[2]);
-        }
-        else if (strcmp(argv[1], "hash") == 0)
-        {
-            if (argc != 3)
-            {
-                if (argc == 2)
-                    fprintf(stderr, "missing argument <file> for 'hash'\n");
-                else
-                    fprintf(stderr, "extra arguments for 'hash'\n");
-
-                print_help();
-                return 1;
-            }
-
-            return cmd_hash(argv[2]);
-        }
-        else if (strcmp(argv[1], "init") == 0)
-        {
-            if (argc != 3)
-            {
-                if (argc == 2)
-                    fprintf(stderr, "missing argument <path> for 'init'\n");
-                else
-                    fprintf(stderr, "extra arguments for 'init'\n");
-
-                print_help();
-                return 1;
-            }
-
-            return cmd_init_local(argv[2]);
-        }
-        else if (strcmp(argv[1], "backup") == 0)
-        {
-            if (argc != 4)
-            {
-                if (argc < 4)
-                    fprintf(stderr, "missing arguments <source> and/or <repo> for 'backup'\n");
-                else
-                    fprintf(stderr, "extra arguments for 'backup'\n");
-
-                print_help();
-                return 1;
-            }
-
-            return cmd_backup(argv[2], argv[3]);
-        }
-        else if (strcmp(argv[1], "list") == 0)
-        {
-            if (argc != 3)
-            {
-                if (argc == 2)
-                    fprintf(stderr, "missing argument <repo> for 'list'\n");
-                else
-                    fprintf(stderr, "extra arguments for 'list'\n");
-
-                print_help();
-                return 1;
-            }
-
-            return cmd_list(argv[2]);
-        }
-        else if (strcmp(argv[1], "restore") == 0)
-        {
-            if (argc != 5)
-            {
-                if (argc < 5)
-                    fprintf(stderr, "missing arguments <repo> <snapshot> <target> for 'restore'\n");
-                else
-                    fprintf(stderr, "extra arguments for 'restore'\n");
-
-                print_help();
-                return 1;
-            }
-
-            return cmd_restore(argv[2], argv[3], argv[4]);
-        }
-        else
-        {
-            fprintf(stderr, "invalid argument '%s'\n", argv[1]);
-            print_help();
-            return 1;
-        }
-    }
-    else
-    {
-        fprintf(stderr, "missing arguments\n");
+        fprintf(stderr, "missing command\n\n");
         print_help();
         return 1;
     }
+
+    const char* cmd = argv[1];
+
+    /* "help" and "help <command>" as well as -h/--help */
+    if (is_help_flag(cmd) || strcmp(cmd, "help") == 0)
+    {
+        const command_t* c = argc > 2 ? find_command(argv[2]) : NULL;
+        if (c)
+            print_command_help(stdout, c);
+        else
+            print_help();
+        return 0;
+    }
+
+    if (strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0)
+    {
+        printf("easync version %s\n", es_version());
+        return 0;
+    }
+
+    const command_t* c = find_command(cmd);
+    if (!c)
+    {
+        fprintf(stderr, "unknown command '%s'\n\n", cmd);
+        print_help();
+        return 1;
+    }
+
+    return run_command(c, argc, argv);
 }
 
 static void print_help(void)
 {
-    const char* help_msg =
-        "This is a backup application.\n"
-        "Usage: easync_cli <args>\n"
-        "<args>:\n" \
-        "    --help    / -h                       - prints this help message\n"
-        "    --version / -v                       - prints the application version\n"
-        "      scan <dir>                         - scans contents of a given directory\n"
-        "      hash <file>                        - prints index, size and hash of each 1 MiB chunk\n"
-        "      init <path>                        - initialize a local repository\n"
-        "      backup <source> <repo>             - backup a selected directory to repo\n"
-        "      list <repo>                        - lists the repo contents\n"
-        "      restore <repo> <snapshot> <target> - restore a snapshot into an empty folder\n";
-    
-    printf("%s\n", help_msg);
+    /* widest synopsis decides where the descriptions start */
+    int width = 0;
+    for (size_t i = 0; i < ARRAY_LEN(commands); ++i)
+    {
+        int n = (int)(strlen(commands[i].name) + 1 + strlen(commands[i].args));
+        for (size_t j = 0; j < ARRAY_LEN(options); ++j)
+            if (commands[i].opts & options[j].bit)
+                n += (int)strlen(options[j].name) + 3;  /* " [" + "]" */
+        if (n > width)
+            width = n;
+    }
+
+    printf("easync - incremental folder backups\n\n"
+           "usage: easync_cli <command> [args] [options]\n\n"
+           "commands:\n");
+
+    for (size_t i = 0; i < ARRAY_LEN(commands); ++i)
+    {
+        printf("  ");
+        int n = print_synopsis(stdout, &commands[i]);
+        printf("%*s  %s\n", width - n, "", commands[i].help);
+        print_options(stdout, &commands[i], 6);
+    }
+
+    printf("\n"
+           "  help [command], -h, --help   show this help, or help for one command\n"
+           "  -v, --version                print the version\n");
 }
 
 static void get_datetime(const uint64_t mtime, char* buf, size_t buf_size)
@@ -354,14 +440,14 @@ static void print_summary(const progress_state* st)
     printf("%s in %s (%.1f s, avg %s/s)\n", size_buf, time_buf, (double)ms / 1000.0, speed_buf);
 }
 
-static int cmd_backup(const char* source, const char* repo)
+static int cmd_backup(const char* source, const char* repo, int verify)
 {
     int rc = ES_OK;
     char id[32];
     progress_state st;
 
     progress_start(&st);
-    rc = es_backup(repo, source, print_progress, &st, NULL, id);
+    rc = es_backup(repo, source, print_progress, &st, NULL, id, verify);
     printf("\n");
     if (rc != ES_OK)
     {

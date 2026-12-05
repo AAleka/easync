@@ -20,6 +20,7 @@ int es_validate_snapshot_id(const char* id);
 
 int es_map_win_error(unsigned long err);
 int es_path_is_inside(const char* child, const char* parent, int* inside);
+int es_path_full(const char* path, char** out);
 int es_validate_rel_path(const char* p);
 int es_create_dir(const char* path);
 

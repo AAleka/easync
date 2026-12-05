@@ -37,7 +37,7 @@ typedef void (*es_progress_fn)(void *user, uint64_t done_bytes,
     uint64_t total_bytes, const char* current_path);
 int es_backup(const char* repo, const char* source, 
     es_progress_fn progress, void* user, volatile int* cancel,
-    char out_snapshot_id[32]);
+    char out_snapshot_id[32], int verify);
 
 int es_list(const char* repo, es_str_list_t* out);
 int es_restore(const char* repo, const char* snapshot_id, const char* target,
