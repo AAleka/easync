@@ -30,7 +30,12 @@ typedef struct {
     void*           user;      /* caller's pointer, passed back to progress */
     volatile int*   cancel;    /* caller's flag, may be NULL */
     uint64_t        done, total;
+    es_error_info_t* err;      /* caller's struct, may be NULL */
 } restore_ctx;
+
+/* hash.h is internal, so the public header spells out the size */
+_Static_assert(sizeof(((es_error_info_t*)0)->object_id) == ES_HASH_HEX_LEN + 1,
+               "es_error_info_t.object_id must hold a hex id");
 
 
 const char* es_version(void)
@@ -212,6 +217,17 @@ static int write_all(HANDLE h, const void* data, size_t size)
     return ES_OK;
 }
 
+/* first failure wins: later ones are usually knock-on effects */
+static void set_fail(es_error_info_t* err, es_fail_kind kind, const char* path, const char* id)
+{
+    if (!err || err->kind != ES_FAIL_NONE)
+        return;
+
+    err->kind = kind;
+    snprintf(err->path, sizeof(err->path), "%s", path ? path : "");
+    snprintf(err->object_id, sizeof(err->object_id), "%s", id ? id : "");
+}
+
 /* chunks -> <path>.vstmp, every chunk re-hashed against its id, then renamed into place */
 static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, const char* final_path)
 {
@@ -261,7 +277,12 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
         rc = ctx->st->get_object(ctx->st->ctx, entry->ids[i], &data, &size);
         if (rc != ES_OK)
         {
-            rc = (rc == ES_ERR_NOT_FOUND) ? ES_ERR_CORRUPT : rc;
+            /* only "not there" is the repo's fault; NOMEM / IO stay what they are */
+            if (rc == ES_ERR_NOT_FOUND)
+            {
+                set_fail(ctx->err, ES_FAIL_MISSING, entry->info.rel_path, entry->ids[i]);
+                rc = ES_ERR_CORRUPT;
+            }
             goto cleanup;
         }
 
@@ -271,6 +292,7 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
 
         if (strcmp(out_hex, entry->ids[i]) != 0)
         {
+            set_fail(ctx->err, ES_FAIL_HASH, entry->info.rel_path, entry->ids[i]);
             rc = ES_ERR_CORRUPT;
             goto cleanup;
         }
@@ -290,6 +312,7 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
 
     if (written_total != entry->info.size)
     {
+        set_fail(ctx->err, ES_FAIL_SIZE, entry->info.rel_path, NULL);
         rc = ES_ERR_CORRUPT;
         goto cleanup;
     }
@@ -346,6 +369,27 @@ const char* es_strerr(int err)
             return "user pressed cancel";
         default:
             return "unknown error code";
+    }
+}
+
+const char* es_fail_kind_str(es_fail_kind kind)
+{
+    switch (kind)
+    {
+        case ES_FAIL_NONE:
+            return "no details";
+        case ES_FAIL_MISSING:
+            return "object is missing from the repository";
+        case ES_FAIL_HASH:
+            return "object content does not match its id";
+        case ES_FAIL_SIZE:
+            return "restored size does not match the snapshot";
+        case ES_FAIL_PATH:
+            return "unsafe path in snapshot";
+        case ES_FAIL_MANIFEST:
+            return "snapshot file is malformed";
+        default:
+            return "unknown failure kind";
     }
 }
 
@@ -535,8 +579,13 @@ cleanup:
 }
 
 int es_restore(const char* repo, const char* snapshot_id, const char* target,
-               es_progress_fn progress, void* user, volatile int* cancel)
+               es_progress_fn progress, void* user, volatile int* cancel,
+               es_error_info_t* err)
 {
+    /* before any return: a reused struct must not show an old failure */
+    if (err)
+        memset(err, 0, sizeof(*err));
+
     if (!repo || !target)
         return ES_ERR_INVALID;
 
@@ -549,6 +598,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
     ctx.cancel = cancel;
     ctx.progress = progress;
     ctx.user = user;
+    ctx.err = err;
 
     rc = es_validate_snapshot_id(snapshot_id);
     if (rc != ES_OK)
@@ -571,7 +621,11 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
 
     rc = es_manifest_parse(data, size, &man);
     if (rc != ES_OK)
+    {
+        if (rc == ES_ERR_CORRUPT)
+            set_fail(err, ES_FAIL_MANIFEST, NULL, NULL);
         goto cleanup;
+    }
 
     /* validate everything before the first write: entry #500 being "../x" must not leave 499 files behind */
     for (size_t i = 0; i < man->count; ++i)
@@ -579,6 +633,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
         rc = es_validate_rel_path(man->items[i].info.rel_path);
         if (rc != ES_OK)
         {
+            set_fail(err, ES_FAIL_PATH, man->items[i].info.rel_path, NULL);
             rc = ES_ERR_CORRUPT;
             goto cleanup;
         }
@@ -602,7 +657,10 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
             /* manifest is sorted, so a missing parent means a broken manifest */
             rc = es_create_dir(full_path);
             if (rc == ES_ERR_NOT_FOUND)
+            {
+                set_fail(err, ES_FAIL_MANIFEST, man->items[i].info.rel_path, NULL);
                 rc = ES_ERR_CORRUPT;
+            }
         }
         else
             rc = restore_file(&ctx, &man->items[i], full_path);

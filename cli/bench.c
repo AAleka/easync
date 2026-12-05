@@ -292,7 +292,7 @@ int cmd_bench(const char* workdir, int small, int keep)
     print_row("backup (unchanged, verify)", now_seconds() - t, bytes);
 
     t = now_seconds();
-    rc = es_restore(repo, id_full, out, NULL, NULL, NULL);
+    rc = es_restore(repo, id_full, out, NULL, NULL, NULL, NULL);
     if (rc != ES_OK)
         goto cleanup;
     print_row("restore", now_seconds() - t, bytes);

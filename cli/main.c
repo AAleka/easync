@@ -493,13 +493,22 @@ static int cmd_restore(const char* repo, const char* snapshot, const char* targe
 {
     int rc = ES_OK;
     progress_state st;
+    es_error_info_t err;
 
     progress_start(&st);
-    rc = es_restore(repo, snapshot, target, print_progress, &st, NULL);
+    rc = es_restore(repo, snapshot, target, print_progress, &st, NULL, &err);
     printf("\n");
     if (rc != ES_OK)
     {
         fprintf(stderr, "restore failed: %s\n", es_strerr(rc));
+        if (err.kind != ES_FAIL_NONE)
+        {
+            if (err.path[0] != '\0')
+                fprintf(stderr, "  file:   %s\n", err.path);
+            fprintf(stderr, "  reason: %s\n", es_fail_kind_str(err.kind));
+            if (err.object_id[0] != '\0')
+                fprintf(stderr, "  object: %s\n", err.object_id);
+        }
         return 1;
     }
 
