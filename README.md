@@ -10,13 +10,13 @@ Files are split into 1 MiB chunks, and each chunk is stored under its BLAKE3 has
 
 Working now:
 
-- full backups to a local repository
+- backups to a local repository, incremental after the first one
 - listing snapshots
 - restoring a snapshot into an empty folder
 
 Restore checks every chunk against its hash, so damaged data is caught instead of being restored silently. It also refuses paths like `../x` from a tampered snapshot.
 
-Not done yet: incremental mode that skips unchanged files, a GUI, and remote backups.
+Not done yet: a GUI and remote backups.
 
 ## Building
 
@@ -43,6 +43,12 @@ easync_cli restore D:\Backups\Photos 20261201T173300Z C:\Restored
 ```
 
 A snapshot id is the UTC time of the backup. `list` shows all of them.
+
+After the first backup, easync doesn't re-read a file if its path, size and modification time are the same as in the last snapshot of that folder. It copies the chunk list from that snapshot instead. This makes repeat backups fast, but it trusts the modification time. A file changed without a new mtime (some tools keep the old one, and FAT32/exFAT drives only store it in 2-second steps) won't be picked up. Add `--verify` to read and hash every file:
+
+```text
+easync_cli backup C:\Users\me\Photos D:\Backups\Photos --verify
+```
 
 The restore target must not exist yet, or it must be an empty folder. easync never writes over existing files.
 

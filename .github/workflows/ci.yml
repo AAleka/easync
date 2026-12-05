@@ -24,6 +24,33 @@ jobs:
       - run: cmake --build --preset ${{ matrix.preset }}
       - run: ctest --preset ${{ matrix.preset }}
 
+  # Runner VMs are shared and noisy, so speeds are reported, not checked:
+  # the job only fails if bench itself fails. Numbers land on the run's
+  # summary page.
+  bench:
+    name: benchmark (release)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - run: cmake --preset release
+      - run: cmake --build --preset release
+      - name: bench
+        shell: pwsh
+        run: |
+          $out = & build/release/easync_cli.exe bench "$env:RUNNER_TEMP\bench"
+          $code = $LASTEXITCODE
+          $out
+          "## bench (Release, windows-latest)" >> $env:GITHUB_STEP_SUMMARY
+          '```text' >> $env:GITHUB_STEP_SUMMARY
+          $out >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          exit $code
+
   analyze:
     name: static analysis (CodeChecker)
     runs-on: windows-latest

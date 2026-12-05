@@ -171,6 +171,24 @@ cleanup:
     return rc;
 }
 
+static const es_manifest_entry_t* find_prev_entry(const es_manifest_t* prev, const char* rel_path)
+{
+    if (!prev)
+        return NULL;
+
+    size_t i;
+    for (i = 0; i < prev->count; ++i)
+    {
+        if (strcmp(prev->items[i].info.rel_path, rel_path) == 0)
+            break;
+    }
+
+    if (i == prev->count)
+        return NULL;
+
+    return &prev->items[i];
+}
+
 static int write_all(HANDLE h, const void* data, size_t size)
 {
     if (h == INVALID_HANDLE_VALUE || (!data && size))
@@ -349,7 +367,7 @@ static int get_system_time(char utc_time[17])
 
 int es_backup(const char* repo, const char* source, 
     es_progress_fn progress, void* user, volatile int* cancel,
-    char out_snapshot_id[32])
+    char out_snapshot_id[32], int verify)
 {
     if (!repo || !source || !out_snapshot_id)
         return ES_ERR_INVALID;
@@ -359,13 +377,19 @@ int es_backup(const char* repo, const char* source,
     size_t len = 0;
     es_storage_t stor = {0};
     es_file_list_t files;
-    es_manifest_t* man = NULL;
+    es_str_list_t str_list;
+    es_manifest_t *man = NULL, *prev_man = NULL;
+    char* prev_data = NULL;
+    size_t prev_size = 0;
+    char* full_source = NULL;
     backup_ctx ctx = {0};
     ctx.cancel = cancel;
     ctx.progress = progress;
     ctx.user = user;
 
     es_file_list_init(&files);
+    es_str_list_init(&str_list);
+
     rc = es_path_is_inside(repo, source, &inside);
     if (rc != ES_OK)
         goto cleanup;
@@ -375,11 +399,36 @@ int es_backup(const char* repo, const char* source,
         goto cleanup;
     }
 
+    /* the manifest stores this, so "src" and "D:/x/src" count as the same source */
+    rc = es_path_full(source, &full_source);
+    if (rc != ES_OK)
+        goto cleanup;
+
     rc = es_local_open(repo, &stor);
     if (rc != ES_OK)
         goto cleanup;
     ctx.st = &stor;
 
+    if (!verify)
+    {
+        rc = stor.list_snapshots(stor.ctx, &str_list);
+        if (rc == ES_OK && str_list.count)
+        {
+            rc = stor.get_snapshot(stor.ctx, str_list.items[str_list.count-1], &prev_data, &prev_size);
+            if (rc == ES_OK)
+                es_manifest_parse(prev_data, prev_size, &prev_man);
+            free(prev_data);
+            prev_data = NULL;
+            prev_size = 0;
+        }
+
+        if (prev_man && strcmp(prev_man->source, full_source) != 0)
+        {
+            es_manifest_free(prev_man);
+            prev_man = NULL;
+        }
+    }
+    
     rc = es_scan(source, &files);
     if (rc != ES_OK)
         goto cleanup;
@@ -392,7 +441,7 @@ int es_backup(const char* repo, const char* source,
     if (rc != ES_OK)
         goto cleanup;
 
-    rc = es_manifest_create(source, created, &man);
+    rc = es_manifest_create(full_source, created, &man);
     if (rc != ES_OK)
         goto cleanup;
     ctx.man = man;
@@ -402,8 +451,25 @@ int es_backup(const char* repo, const char* source,
         rc = es_manifest_add_entry(man, &files.items[i]);
         if (rc != ES_OK)
             goto cleanup;
-
-        if (!files.items[i].is_dir)
+        
+        const es_manifest_entry_t* prev_entry = find_prev_entry(prev_man, 
+            files.items[i].rel_path);
+        if (prev_entry && !files.items[i].is_dir && 
+            prev_entry->info.mtime == files.items[i].mtime &&
+            prev_entry->info.size == files.items[i].size)
+        {
+            for (size_t j = 0; j < prev_entry->chunk_count; ++j)
+            {
+                rc = es_manifest_add_chunk(man, prev_entry->ids[j]);
+                if (rc != ES_OK)
+                    goto cleanup;
+            }
+            
+            ctx.done += files.items[i].size;
+            if (progress)
+                progress(user, ctx.done, ctx.total, files.items[i].rel_path);
+        }
+        else if (!files.items[i].is_dir)
         {
             char* full_path = NULL;
             rc = es_path_join(source, files.items[i].rel_path, &full_path);
@@ -436,9 +502,12 @@ int es_backup(const char* repo, const char* source,
 
 cleanup:
     es_manifest_free(man);
+    es_manifest_free(prev_man);
     es_file_list_free(&files);
+    es_str_list_free(&str_list);
     if (stor.close) stor.close(stor.ctx);
     free(buf);
+    free(full_source);
 
     return rc;
 }

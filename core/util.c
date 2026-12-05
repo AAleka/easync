@@ -287,6 +287,62 @@ cleanup:
     return rc;
 }
 
+/* Absolute form of path, '/' separators, no trailing '/' (except a drive root
+   like "C:/"). "src", "src/" and "D:\x\src" all give the same string. */
+int es_path_full(const char* path, char** out)
+{
+    if (!path || !*path || !out)
+        return ES_ERR_INVALID;
+
+    *out = NULL;
+
+    int rc = ES_OK;
+    wchar_t *path_w = NULL, *full_w = NULL;
+
+    rc = es_utf8_to_wide(path, &path_w);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    /* first call returns the needed size incl. the terminator */
+    DWORD need = GetFullPathNameW(path_w, 0, NULL, NULL);
+    if (need == 0)
+    {
+        rc = es_map_win_error(GetLastError());
+        goto cleanup;
+    }
+
+    full_w = malloc(need * sizeof(wchar_t));
+    if (!full_w)
+    {
+        rc = ES_ERR_NOMEM;
+        goto cleanup;
+    }
+
+    DWORD len = GetFullPathNameW(path_w, need, full_w, NULL);
+    if (len == 0 || len >= need)
+    {
+        rc = (len == 0) ? es_map_win_error(GetLastError()) : ES_ERR_IO;
+        goto cleanup;
+    }
+
+    if (len > 3 && (full_w[len - 1] == L'\\' || full_w[len - 1] == L'/'))
+        full_w[--len] = L'\0';
+
+    rc = es_wide_to_utf8(full_w, out);
+    if (rc != ES_OK)
+        goto cleanup;
+
+    for (char* p = *out; *p; ++p)
+        if (*p == '\\')
+            *p = '/';
+
+cleanup:
+    free(path_w);
+    free(full_w);
+
+    return rc;
+}
+
 int es_validate_rel_path(const char* p)
 {
     if (!p)

@@ -72,8 +72,9 @@ foreach(line ${ES_TEST_LINES})
 endforeach()
 
 # CLI
-add_executable(easync_cli 
+add_executable(easync_cli
     cli/main.c
+    cli/bench.c
 )
 target_link_libraries(easync_cli PRIVATE 
     easync_core

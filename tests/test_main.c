@@ -390,6 +390,50 @@ static void test_es_path_join(void)
     CHECK(result == NULL);
 }
 
+static void test_es_path_full(void)
+{
+    char *a = NULL, *b = NULL, *cwd = NULL;
+
+    /* absolute: separators normalized, trailing separator dropped */
+    CHECK(es_path_full("C:\\Users\\me\\Photos\\", &a) == ES_OK);
+    CHECK_STR_EQ(a, "C:/Users/me/Photos");
+    free(a);
+    a = NULL;
+
+    CHECK(es_path_full("C:/Users/./me/../me/Photos", &a) == ES_OK);
+    CHECK_STR_EQ(a, "C:/Users/me/Photos");
+    free(a);
+    a = NULL;
+
+    /* a drive root keeps its slash */
+    CHECK(es_path_full("C:\\", &a) == ES_OK);
+    CHECK_STR_EQ(a, "C:/");
+    free(a);
+    a = NULL;
+
+    /* relative: resolved against the current directory, all spellings agree */
+    CHECK(es_path_full(".", &cwd) == ES_OK);
+    CHECK(es_path_full("some/dir", &a) == ES_OK);
+    CHECK(es_path_full("some\\dir\\", &b) == ES_OK);
+    CHECK_STR_EQ(a, b);
+    if (a && cwd)
+    {
+        size_t n = strlen(cwd);
+        CHECK(strncmp(a, cwd, n) == 0);
+        CHECK_STR_EQ(a + n, "/some/dir");
+        CHECK(strchr(a, '\\') == NULL);
+    }
+    free(a);
+    free(b);
+    free(cwd);
+    a = NULL;
+
+    CHECK(es_path_full(NULL, &a) == ES_ERR_INVALID);
+    CHECK(es_path_full("", &a) == ES_ERR_INVALID);
+    CHECK(a == NULL);
+    CHECK(es_path_full("x", NULL) == ES_ERR_INVALID);
+}
+
 static void test_es_hex(void)
 {
     uint8_t b[] = { 0x00, 0xAB, 0xFF };
@@ -1771,7 +1815,7 @@ static void test_es_backup(void)
     /* first backup stores every distinct chunk once, progress reaches the total */
     char id1[32] = {0};
     progress_rec rec = {0};
-    CHECK(es_backup(repo, src, record_progress, &rec, NULL, id1) == ES_OK);
+    CHECK(es_backup(repo, src, record_progress, &rec, NULL, id1, 0) == ES_OK);
     CHECK(strlen(id1) == 16);
     CHECK(es_validate_snapshot_id(id1) == ES_OK);
     CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
@@ -1811,7 +1855,7 @@ static void test_es_backup(void)
        Ids have 1 s resolution, so wait to get a distinct one. */
     Sleep(1100);
     char id2[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, id2) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id2, 0) == ES_OK);
     CHECK(strcmp(id1, id2) < 0);
     CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
     CHECK(count_entries(repo, "tmp") == 0);
@@ -1846,7 +1890,7 @@ static void test_es_backup_cancel(void)
     /* cancelled before start: nothing stored at all */
     char id[32] = {0};
     volatile int cancel = 1;
-    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id) == ES_ERR_CANCELLED);
+    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id, 0) == ES_ERR_CANCELLED);
     CHECK(count_files(repo, "objects") == 0);
     CHECK(count_entries(repo, "snapshots") == 0);
 
@@ -1854,7 +1898,7 @@ static void test_es_backup_cancel(void)
     cancel = 0;
     progress_rec rec = {0};
     rec.cancel_on_first = &cancel;
-    CHECK(es_backup(repo, src, record_progress, &rec, &cancel, id) == ES_ERR_CANCELLED);
+    CHECK(es_backup(repo, src, record_progress, &rec, &cancel, id, 0) == ES_ERR_CANCELLED);
     CHECK(rec.calls == 1);
     CHECK(count_files(repo, "objects") == 1);
     CHECK(count_entries(repo, "snapshots") == 0);
@@ -1862,7 +1906,7 @@ static void test_es_backup_cancel(void)
 
     /* not cancelled: a normal backup still works on the same repo */
     cancel = 0;
-    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id, 0) == ES_OK);
     CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
     CHECK(count_entries(repo, "snapshots") == 1);
 
@@ -1885,21 +1929,21 @@ static void test_es_backup_invalid(void)
     /* repo inside source (or equal to it) is refused before anything is written */
     CHECK(es_local_init(ES_TEST_DIR "/test_es_backup_invalid/src/repo") == ES_OK);
     CHECK(es_backup(ES_TEST_DIR "/test_es_backup_invalid/src/repo", src,
-        NULL, NULL, NULL, id) == ES_ERR_INVALID);
+        NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
     CHECK(count_entries(src, "repo/snapshots") == 0);
-    CHECK(es_backup(src, src, NULL, NULL, NULL, id) == ES_ERR_INVALID);
+    CHECK(es_backup(src, src, NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
 
     /* missing source, missing or uninitialized repo */
     CHECK(es_backup(repo, ES_TEST_DIR "/test_es_backup_invalid/nope",
-        NULL, NULL, NULL, id) == ES_ERR_NOT_FOUND);
+        NULL, NULL, NULL, id, 0) == ES_ERR_NOT_FOUND);
     CHECK(count_entries(repo, "snapshots") == 0);
     CHECK(es_backup(ES_TEST_DIR "/test_es_backup_invalid/nope", src,
-        NULL, NULL, NULL, id) != ES_OK);
-    CHECK(es_backup(src, repo, NULL, NULL, NULL, id) != ES_OK);  /* src has no repository.meta */
+        NULL, NULL, NULL, id, 0) != ES_OK);
+    CHECK(es_backup(src, repo, NULL, NULL, NULL, id, 0) != ES_OK);  /* src has no repository.meta */
 
-    CHECK(es_backup(NULL, src, NULL, NULL, NULL, id) == ES_ERR_INVALID);
-    CHECK(es_backup(repo, NULL, NULL, NULL, NULL, id) == ES_ERR_INVALID);
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_backup(NULL, src, NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
+    CHECK(es_backup(repo, NULL, NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, NULL, 0) == ES_ERR_INVALID);
 
     remove_tree(root);
 }
@@ -2079,7 +2123,7 @@ static void test_es_restore(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char id[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, id) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id, 0) == ES_OK);
 
     /* es_list sees exactly that snapshot */
     es_str_list_t list;
@@ -2123,7 +2167,7 @@ static void test_es_restore_corrupt(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char snap[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0) == ES_OK);
 
     /* same object name and size, different bytes: only the re-hash can catch it,
        and the half-written big.bin.vstmp is cleaned up. (Chunk 1 holds the
@@ -2222,7 +2266,7 @@ static void test_es_restore_cancel(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char snap[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0) == ES_OK);
 
     /* cancelled before start */
     volatile int cancel = 1;
@@ -2259,7 +2303,7 @@ static void test_es_restore_invalid(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char snap[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0) == ES_OK);
 
     CHECK(es_restore(NULL, snap, out, NULL, NULL, NULL) == ES_ERR_INVALID);
     CHECK(es_restore(repo, NULL, out, NULL, NULL, NULL) == ES_ERR_INVALID);
@@ -2278,6 +2322,190 @@ static void test_es_restore_invalid(void)
     /* not a repository */
     CHECK(es_restore(src, snap, out, NULL, NULL, NULL) != ES_OK);
     CHECK(!path_exists(out, ""));
+
+    remove_tree(root);
+}
+
+static int get_mtime(const char* root, const char* rel, FILETIME* out)
+{
+    char* path = NULL;
+    wchar_t* w = NULL;
+    WIN32_FILE_ATTRIBUTE_DATA fa = {0};
+    int ok = es_path_join(root, rel, &path) == ES_OK
+          && es_utf8_to_wide(path, &w) == ES_OK
+          && GetFileAttributesExW(w, GetFileExInfoStandard, &fa);
+    if (ok)
+        *out = fa.ftLastWriteTime;
+    free(w);
+    free(path);
+    return ok;
+}
+
+/* Replaces the file's bytes with data, then sets its mtime to *mtime. Same
+   size + same mtime is exactly what fast mode can't tell apart. */
+static int write_with_mtime(const char* root, const char* rel, const char* data, const FILETIME* mtime)
+{
+    char* path = NULL;
+    wchar_t* w = NULL;
+    int ok = es_path_join(root, rel, &path) == ES_OK
+          && es_utf8_to_wide(path, &w) == ES_OK;
+    free(path);
+    if (!ok)
+    {
+        free(w);
+        return 0;
+    }
+
+    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+
+    DWORD n = (DWORD)strlen(data), written = 0;
+    ok = WriteFile(h, data, n, &written, NULL) && written == n
+      && SetFileTime(h, NULL, NULL, mtime);  /* after the write, or the write bumps it */
+    CloseHandle(h);
+    return ok;
+}
+
+static int rename_file(const char* root, const char* from, const char* to)
+{
+    char *pf = NULL, *pt = NULL;
+    wchar_t *wf = NULL, *wt = NULL;
+    int ok = es_path_join(root, from, &pf) == ES_OK
+          && es_path_join(root, to, &pt) == ES_OK
+          && es_utf8_to_wide(pf, &wf) == ES_OK
+          && es_utf8_to_wide(pt, &wt) == ES_OK
+          && MoveFileExW(wf, wt, 0);
+    free(wf);
+    free(wt);
+    free(pf);
+    free(pt);
+    return ok;
+}
+
+/* Distinct chunks: x5, x3, x9, x6, x4 and 3 from big.bin = 8. */
+#define INC_OBJECTS 8
+
+static int make_incremental_source(const char* src)
+{
+    char* big = NULL;
+    int ok = make_dir(src, "")
+          && make_dir(src, "sub")
+          && make_file(src, "keep.txt", 5)
+          && make_file(src, "edit.txt", 3)
+          && make_file(src, "del.txt", 9)
+          && make_file(src, "sub/ren.txt", 6)
+          && make_file(src, "trick.txt", 4)
+          && es_path_join(src, "big.bin", &big) == ES_OK
+          && make_pattern_file(big, BACKUP_BIG);
+    free(big);
+    return ok;
+}
+
+static void test_es_backup_incremental(void)
+{
+    const char* root  = ES_TEST_DIR "/test_es_backup_incremental";
+    const char* src   = ES_TEST_DIR "/test_es_backup_incremental/src";
+    const char* repo  = ES_TEST_DIR "/test_es_backup_incremental/repo";
+    const char* out_a = ES_TEST_DIR "/test_es_backup_incremental/out_a";
+    const char* out_a2 = ES_TEST_DIR "/test_es_backup_incremental/out_a2";
+    const char* out_b = ES_TEST_DIR "/test_es_backup_incremental/out_b";
+    const char* out_c = ES_TEST_DIR "/test_es_backup_incremental/out_c";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_incremental_source(src));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    /* snapshot A, and a restore of it taken before anything changes */
+    char id_a[32] = {0}, id_b[32] = {0}, id_c[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id_a, 0) == ES_OK);
+    CHECK(count_files(repo, "objects") == INC_OBJECTS);
+    CHECK(es_restore(repo, id_a, out_a, NULL, NULL, NULL) == ES_OK);
+    CHECK(trees_equal(src, out_a));
+
+    /* edit (new size), delete, rename, add a dir + file, and the trick file:
+       new bytes, same size, old mtime */
+    FILETIME trick_mtime;
+    CHECK(get_mtime(src, "trick.txt", &trick_mtime));
+    CHECK(make_file(src, "edit.txt", 7));
+    CHECK(delete_file(src, "del.txt"));
+    CHECK(rename_file(src, "sub/ren.txt", "sub/renamed.txt"));
+    CHECK(make_dir(src, "newdir"));
+    CHECK(make_file(src, "newdir/added.txt", 2));
+    CHECK(write_with_mtime(src, "trick.txt", "yyyy", &trick_mtime));
+
+    /* snapshot B (fast mode): only x7 and x2 are new. The rename re-reads but
+       dedups to x6; trick.txt is never opened, so "yyyy" is not stored. */
+    Sleep(1100);
+    progress_rec rec = {0};
+    CHECK(es_backup(repo, src, record_progress, &rec, NULL, id_b, 0) == ES_OK);
+    CHECK(strcmp(id_a, id_b) < 0);
+    CHECK(count_files(repo, "objects") == INC_OBJECTS + 2);
+    CHECK(rec.last_done == rec.last_total);  /* skipped files count once, not twice */
+
+    CHECK(es_restore(repo, id_b, out_b, NULL, NULL, NULL) == ES_OK);
+    CHECK(file_equals(out_b, "trick.txt", "xxxx", 4));
+    CHECK(file_equals(out_b, "sub/renamed.txt", "xxxxxx", 6));
+    CHECK(!path_exists(out_b, "del.txt"));
+    CHECK(!path_exists(out_b, "sub/ren.txt"));
+
+    /* snapshot C with verify: everything is re-read, so "yyyy" is caught */
+    Sleep(1100);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id_c, 1) == ES_OK);
+    CHECK(count_files(repo, "objects") == INC_OBJECTS + 3);
+    CHECK(es_restore(repo, id_c, out_c, NULL, NULL, NULL) == ES_OK);
+    CHECK(trees_equal(src, out_c));
+
+    /* with trick.txt put back, B matches the source exactly */
+    CHECK(write_with_mtime(src, "trick.txt", "xxxx", &trick_mtime));
+    CHECK(trees_equal(src, out_b));
+
+    /* A is untouched by the later snapshots */
+    CHECK(es_restore(repo, id_a, out_a2, NULL, NULL, NULL) == ES_OK);
+    CHECK(trees_equal(out_a, out_a2));
+
+    remove_tree(root);
+}
+
+/* Fast mode keys on the absolute source: another spelling of the same folder
+   still reuses the previous manifest, a different folder never does. */
+static void test_es_backup_incremental_source(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_backup_inc_src";
+    const char* src  = ES_TEST_DIR "/test_es_backup_inc_src/src";
+    const char* src2 = ES_TEST_DIR "/test_es_backup_inc_src/src2";
+    const char* repo = ES_TEST_DIR "/test_es_backup_inc_src/repo";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_dir(src, ""));
+    CHECK(make_file(src, "trick.txt", 4));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    char id[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id, 0) == ES_OK);
+    CHECK(count_files(repo, "objects") == 1);
+
+    FILETIME mtime;
+    CHECK(get_mtime(src, "trick.txt", &mtime));
+    CHECK(write_with_mtime(src, "trick.txt", "yyyy", &mtime));
+
+    /* same folder, other spelling: fast mode, "yyyy" not read */
+    Sleep(1100);
+    CHECK(es_backup(repo, ES_TEST_DIR "/test_es_backup_inc_src/./src/",
+        NULL, NULL, NULL, id, 0) == ES_OK);
+    CHECK(count_files(repo, "objects") == 1);
+
+    /* different folder, same rel path + size + mtime: must be read */
+    CHECK(make_dir(src2, ""));
+    CHECK(write_with_mtime(src2, "trick.txt", "zzzz", &mtime));
+    Sleep(1100);
+    CHECK(es_backup(repo, src2, NULL, NULL, NULL, id, 0) == ES_OK);
+    CHECK(count_files(repo, "objects") == 2);
 
     remove_tree(root);
 }
@@ -2342,6 +2570,7 @@ int main(int argc, char** argv)
         TEST(test_es_wide_to_utf8),
         TEST(test_es_utf8_to_wide_to_utf8),
         TEST(test_es_path_join),
+        TEST(test_es_path_full),
         TEST(test_es_hex),
         TEST(test_es_file_list_init),
         TEST(test_es_file_list_push),
@@ -2373,6 +2602,8 @@ int main(int argc, char** argv)
         TEST(test_es_restore_traversal),
         TEST(test_es_restore_cancel),
         TEST(test_es_restore_invalid),
+        TEST(test_es_backup_incremental),
+        TEST(test_es_backup_incremental_source),
     };
     /* No argument: run every test. One argument: run only the test with that
        name (ctest registers each test this way, see CMakeLists.txt). */
