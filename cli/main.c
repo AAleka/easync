@@ -26,6 +26,8 @@ static int cmd_list(const char* repo);
 
 static int cmd_restore(const char* repo, const char* snapshot, const char* target);
 
+static int cmd_verify(const char* repo);
+
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define MAX_ARGS 3
 
@@ -56,6 +58,7 @@ static int run_init(char** args, unsigned opts)    { (void)opts; return cmd_init
 static int run_backup(char** args, unsigned opts)  { return cmd_backup(args[0], args[1], (opts & OPT_VERIFY) != 0); }
 static int run_list(char** args, unsigned opts)    { (void)opts; return cmd_list(args[0]); }
 static int run_restore(char** args, unsigned opts) { (void)opts; return cmd_restore(args[0], args[1], args[2]); }
+static int run_verify(char** args, unsigned opts)  { (void)opts; return cmd_verify(args[0]); }
 static int run_bench(char** args, unsigned opts)   { return cmd_bench(args[0], (opts & OPT_SMALL) != 0, (opts & OPT_KEEP) != 0); }
 
 typedef struct
@@ -76,6 +79,7 @@ static const command_t commands[] =
     { "backup",  "<source> <repo>",            2, OPT_VERIFY, "back up <source>; skips files with unchanged size+mtime", run_backup },
     { "list",    "<repo>",                     1, 0,          "list the snapshots in <repo>",                     run_list },
     { "restore", "<repo> <snapshot> <target>", 3, 0,          "restore a snapshot into a new or empty folder",    run_restore },
+    { "verify",  "<repo>",                     1, 0,          "re-hash every object every snapshot needs",        run_verify },
     { "bench",   "<workdir>",                  1, OPT_SMALL | OPT_KEEP,
                                                               "time hash, backup and restore on ~1 GB of generated data", run_bench },
 };
@@ -527,5 +531,46 @@ static int cmd_restore(const char* repo, const char* snapshot, const char* targe
     print_summary(&st);
     printf("Restored %s to %s\n", snapshot, target);
 
+    return 0;
+}
+static void print_verify_fail(void* user, const es_error_info_t* fail)
+{
+    (void)user;
+
+    /* end the progress line first so the report doesn't land in the middle of it */
+    printf("\n");
+    fflush(stdout);
+    fprintf(stderr, "problem:\n");
+    print_fail(fail);
+}
+
+static int cmd_verify(const char* repo)
+{
+    int rc = ES_OK;
+    progress_state st;
+    es_verify_report_t rep;
+
+    progress_start(&st);
+    rc = es_verify(repo, print_progress, print_verify_fail, &st, NULL, &rep);
+    printf("\n");
+    if (rc != ES_OK && rc != ES_ERR_CORRUPT)
+    {
+        fprintf(stderr, "verify failed: %s\n", es_strerr(rc));
+        return 1;
+    }
+
+    print_summary(&st);
+    printf("%llu snapshots (%llu unreadable), %llu objects checked (%llu missing or damaged)\n",
+        (unsigned long long)rep.snapshots, (unsigned long long)rep.bad_snapshots,
+        (unsigned long long)rep.objects, (unsigned long long)rep.bad_objects);
+
+    if (rc == ES_ERR_CORRUPT)
+    {
+        fflush(stdout);   /* piped stdout is buffered: keep the summary above this line */
+        fprintf(stderr, "verify found %llu problem(s)\n", (unsigned long long)rep.problems);
+        return 1;
+    }
+
+    printf("repository OK\n");
     return 0;
 }

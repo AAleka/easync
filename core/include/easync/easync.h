@@ -64,6 +64,26 @@ int es_list(const char* repo, es_str_list_t* out);
 int es_restore(const char* repo, const char* snapshot_id, const char* target,
                es_progress_fn progress, void* user, volatile int* cancel,
                es_error_info_t* err);
+
+typedef struct es_verify_report
+{
+    uint64_t snapshots;         /* listed */
+    uint64_t bad_snapshots;     /* didn't parse; their objects were not checked */
+    uint64_t objects;           /* distinct objects re-hashed */
+    uint64_t bad_objects;       /* distinct objects missing or damaged */
+    uint64_t problems;          /* on_fail calls; 0 = the repo is fine */
+} es_verify_report_t;
+
+/* called once per problem: per broken snapshot, per unsafe path, and per file
+   (in each snapshot) that uses a missing or damaged object */
+typedef void (*es_fail_fn)(void* user, const es_error_info_t* fail);
+
+/* re-hashes every object referenced by every snapshot, each distinct object once.
+   Keeps going after a problem. ES_OK = all fine, ES_ERR_CORRUPT = problems were
+   reported through on_fail / report, anything else = verify itself couldn't run.
+   progress, on_fail and report may be NULL. */
+int es_verify(const char* repo, es_progress_fn progress, es_fail_fn on_fail, void* user,
+              volatile int* cancel, es_verify_report_t* report);
 #ifdef __cplusplus
 }
 #endif
