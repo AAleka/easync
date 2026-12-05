@@ -843,7 +843,8 @@ int es_verify(const char* repo, es_progress_fn progress, es_fail_fn on_fail, voi
         for (size_t j = 0; j < mans[i]->count; ++j)
         {
             const es_manifest_entry_t* e = &mans[i]->items[j];
-            for (size_t k = 0; k < e->chunk_count; ++k)
+            /* never past what pass 1 counted: the analyzer can't see that the counts match */
+            for (size_t k = 0; k < e->chunk_count && n < ref_count; ++k)
             {
                 refs[n].id = e->ids[k];
                 refs[n].snapshot = snaps.items[i];
@@ -853,6 +854,7 @@ int es_verify(const char* repo, es_progress_fn progress, es_fail_fn on_fail, voi
             }
         }
     }
+    ref_count = n;
 
     if (ref_count)
         qsort(refs, ref_count, sizeof(*refs), cmp_verify_ref);
