@@ -1815,7 +1815,7 @@ static void test_es_backup(void)
     /* first backup stores every distinct chunk once, progress reaches the total */
     char id1[32] = {0};
     progress_rec rec = {0};
-    CHECK(es_backup(repo, src, record_progress, &rec, NULL, id1, 0) == ES_OK);
+    CHECK(es_backup(repo, src, record_progress, &rec, NULL, id1, 0, NULL) == ES_OK);
     CHECK(strlen(id1) == 16);
     CHECK(es_validate_snapshot_id(id1) == ES_OK);
     CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
@@ -1855,7 +1855,7 @@ static void test_es_backup(void)
        Ids have 1 s resolution, so wait to get a distinct one. */
     Sleep(1100);
     char id2[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, id2, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id2, 0, NULL) == ES_OK);
     CHECK(strcmp(id1, id2) < 0);
     CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
     CHECK(count_entries(repo, "tmp") == 0);
@@ -1890,7 +1890,7 @@ static void test_es_backup_cancel(void)
     /* cancelled before start: nothing stored at all */
     char id[32] = {0};
     volatile int cancel = 1;
-    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id, 0) == ES_ERR_CANCELLED);
+    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id, 0, NULL) == ES_ERR_CANCELLED);
     CHECK(count_files(repo, "objects") == 0);
     CHECK(count_entries(repo, "snapshots") == 0);
 
@@ -1898,7 +1898,7 @@ static void test_es_backup_cancel(void)
     cancel = 0;
     progress_rec rec = {0};
     rec.cancel_on_first = &cancel;
-    CHECK(es_backup(repo, src, record_progress, &rec, &cancel, id, 0) == ES_ERR_CANCELLED);
+    CHECK(es_backup(repo, src, record_progress, &rec, &cancel, id, 0, NULL) == ES_ERR_CANCELLED);
     CHECK(rec.calls == 1);
     CHECK(count_files(repo, "objects") == 1);
     CHECK(count_entries(repo, "snapshots") == 0);
@@ -1906,7 +1906,7 @@ static void test_es_backup_cancel(void)
 
     /* not cancelled: a normal backup still works on the same repo */
     cancel = 0;
-    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, &cancel, id, 0, NULL) == ES_OK);
     CHECK(count_files(repo, "objects") == BACKUP_OBJECTS);
     CHECK(count_entries(repo, "snapshots") == 1);
 
@@ -1929,21 +1929,21 @@ static void test_es_backup_invalid(void)
     /* repo inside source (or equal to it) is refused before anything is written */
     CHECK(es_local_init(ES_TEST_DIR "/test_es_backup_invalid/src/repo") == ES_OK);
     CHECK(es_backup(ES_TEST_DIR "/test_es_backup_invalid/src/repo", src,
-        NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
+        NULL, NULL, NULL, id, 0, NULL) == ES_ERR_INVALID);
     CHECK(count_entries(src, "repo/snapshots") == 0);
-    CHECK(es_backup(src, src, NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
+    CHECK(es_backup(src, src, NULL, NULL, NULL, id, 0, NULL) == ES_ERR_INVALID);
 
     /* missing source, missing or uninitialized repo */
     CHECK(es_backup(repo, ES_TEST_DIR "/test_es_backup_invalid/nope",
-        NULL, NULL, NULL, id, 0) == ES_ERR_NOT_FOUND);
+        NULL, NULL, NULL, id, 0, NULL) == ES_ERR_NOT_FOUND);
     CHECK(count_entries(repo, "snapshots") == 0);
     CHECK(es_backup(ES_TEST_DIR "/test_es_backup_invalid/nope", src,
-        NULL, NULL, NULL, id, 0) != ES_OK);
-    CHECK(es_backup(src, repo, NULL, NULL, NULL, id, 0) != ES_OK);  /* src has no repository.meta */
+        NULL, NULL, NULL, id, 0, NULL) != ES_OK);
+    CHECK(es_backup(src, repo, NULL, NULL, NULL, id, 0, NULL) != ES_OK);  /* src has no repository.meta */
 
-    CHECK(es_backup(NULL, src, NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
-    CHECK(es_backup(repo, NULL, NULL, NULL, NULL, id, 0) == ES_ERR_INVALID);
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, NULL, 0) == ES_ERR_INVALID);
+    CHECK(es_backup(NULL, src, NULL, NULL, NULL, id, 0, NULL) == ES_ERR_INVALID);
+    CHECK(es_backup(repo, NULL, NULL, NULL, NULL, id, 0, NULL) == ES_ERR_INVALID);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, NULL, 0, NULL) == ES_ERR_INVALID);
 
     remove_tree(root);
 }
@@ -2123,7 +2123,7 @@ static void test_es_restore(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char id[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, id, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id, 0, NULL) == ES_OK);
 
     /* es_list sees exactly that snapshot */
     es_str_list_t list;
@@ -2135,19 +2135,28 @@ static void test_es_restore(void)
 
     /* missing target is created; the result is byte-identical, incl. file mtimes */
     progress_rec rec = {0};
-    CHECK(es_restore(repo, id, out, record_progress, &rec, NULL) == ES_OK);
+    CHECK(es_restore(repo, id, out, record_progress, &rec, NULL, NULL) == ES_OK);
     CHECK(trees_equal(src, out));
     CHECK(rec.last_done == RESTORE_TOTAL);
     CHECK(rec.last_total == RESTORE_TOTAL);
 
     /* non-empty target is refused and left alone */
-    CHECK(es_restore(repo, id, out, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, id, out, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
     CHECK(trees_equal(src, out));
 
-    /* existing empty target is fine */
+    /* existing empty target is fine; a reused error struct comes back cleared */
+    es_error_info_t err;
+    memset(&err, 'x', sizeof(err));
     CHECK(make_dir(empty, ""));
-    CHECK(es_restore(repo, id, empty, NULL, NULL, NULL) == ES_OK);
+    CHECK(es_restore(repo, id, empty, NULL, NULL, NULL, &err) == ES_OK);
     CHECK(trees_equal(src, empty));
+    CHECK(err.kind == ES_FAIL_NONE);
+    CHECK(err.path[0] == '\0');
+    CHECK(err.object_id[0] == '\0');
+
+    /* a bad argument is not corruption: no details */
+    CHECK(es_restore(repo, id, out, NULL, NULL, NULL, &err) == ES_ERR_INVALID);
+    CHECK(err.kind == ES_FAIL_NONE);
 
     remove_tree(root);
 }
@@ -2159,6 +2168,7 @@ static void test_es_restore_corrupt(void)
     const char* repo = ES_TEST_DIR "/test_es_restore_corrupt/repo";
     const char* out1 = ES_TEST_DIR "/test_es_restore_corrupt/out1";
     const char* out2 = ES_TEST_DIR "/test_es_restore_corrupt/out2";
+    const char* out3 = ES_TEST_DIR "/test_es_restore_corrupt/out3";
 
     remove_tree(root);
     CHECK(make_dir(ES_TEST_DIR, ""));
@@ -2167,7 +2177,7 @@ static void test_es_restore_corrupt(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char snap[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0, NULL) == ES_OK);
 
     /* same object name and size, different bytes: only the re-hash can catch it,
        and the half-written big.bin.vstmp is cleaned up. (Chunk 1 holds the
@@ -2180,16 +2190,34 @@ static void test_es_restore_corrupt(void)
     CHECK(es_path_join(repo, rel, &obj) == ES_OK);
     CHECK(make_pattern_file(obj, ES_CHUNK_SIZE));
     free(obj);
-    CHECK(es_restore(repo, snap, out1, NULL, NULL, NULL) == ES_ERR_CORRUPT);
+    es_error_info_t err;
+    CHECK(es_restore(repo, snap, out1, NULL, NULL, NULL, &err) == ES_ERR_CORRUPT);
     CHECK(count_suffix(out1, ".vstmp") == 0);
     CHECK(!path_exists(out1, "big.bin"));
+    CHECK(err.kind == ES_FAIL_HASH);
+    CHECK_STR_EQ(err.path, "big.bin");
+    CHECK_STR_EQ(err.object_id, id);
 
-    /* missing object */
+    /* missing object: still CORRUPT (NOT_FOUND means "no such snapshot"), but the kind says why */
     CHECK(snapshot_chunk_id(repo, snap, "b.txt", 0, id));
     snprintf(rel, sizeof(rel), "objects/%.2s/%s", id, id);
     CHECK(delete_file(repo, rel));
-    CHECK(es_restore(repo, snap, out2, NULL, NULL, NULL) == ES_ERR_CORRUPT);
+    CHECK(es_restore(repo, snap, out2, NULL, NULL, NULL, &err) == ES_ERR_CORRUPT);
     CHECK(count_suffix(out2, ".vstmp") == 0);
+    CHECK(err.kind == ES_FAIL_MISSING);
+    CHECK_STR_EQ(err.path, "b.txt");
+    CHECK_STR_EQ(err.object_id, id);
+
+    /* snapshot file that doesn't parse: no file to name, but the kind says so */
+    es_storage_t s;
+    const char garbage[] = "not a manifest\n";
+    CHECK(es_local_open(repo, &s) == ES_OK);
+    CHECK(s.put_snapshot(s.ctx, "garbage", garbage, sizeof(garbage) - 1) == ES_OK);
+    s.close(s.ctx);
+    CHECK(es_restore(repo, "garbage", out3, NULL, NULL, NULL, &err) == ES_ERR_CORRUPT);
+    CHECK(err.kind == ES_FAIL_MANIFEST);
+    CHECK(err.path[0] == '\0');
+    CHECK(err.object_id[0] == '\0');
 
     remove_tree(root);
 }
@@ -2238,9 +2266,12 @@ static void test_es_restore_traversal(void)
         es_manifest_free(man);
         free(buf);
 
-        CHECK(es_restore(repo, snap, out, NULL, NULL, NULL) == ES_ERR_CORRUPT);
+        es_error_info_t err;
+        CHECK(es_restore(repo, snap, out, NULL, NULL, NULL, &err) == ES_ERR_CORRUPT);
         /* paths are checked before the target is even created */
         CHECK(!path_exists(out, ""));
+        CHECK(err.kind == ES_FAIL_PATH);
+        CHECK_STR_EQ(err.path, bad[i]);
     }
     s.close(s.ctx);
 
@@ -2266,25 +2297,166 @@ static void test_es_restore_cancel(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char snap[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0, NULL) == ES_OK);
 
     /* cancelled before start */
     volatile int cancel = 1;
-    CHECK(es_restore(repo, snap, out1, NULL, NULL, &cancel) == ES_ERR_CANCELLED);
+    CHECK(es_restore(repo, snap, out1, NULL, NULL, &cancel, NULL) == ES_ERR_CANCELLED);
     CHECK(count_suffix(out1, ".vstmp") == 0);
 
     /* cancelled after the first chunk: stops at the next one, no temp files left */
     cancel = 0;
     progress_rec rec = {0};
     rec.cancel_on_first = &cancel;
-    CHECK(es_restore(repo, snap, out2, record_progress, &rec, &cancel) == ES_ERR_CANCELLED);
+    CHECK(es_restore(repo, snap, out2, record_progress, &rec, &cancel, NULL) == ES_ERR_CANCELLED);
     CHECK(rec.calls == 1);
     CHECK(count_suffix(out2, ".vstmp") == 0);
 
     /* not cancelled: a full restore still works */
     cancel = 0;
-    CHECK(es_restore(repo, snap, out3, NULL, NULL, &cancel) == ES_OK);
+    CHECK(es_restore(repo, snap, out3, NULL, NULL, &cancel, NULL) == ES_OK);
     CHECK(trees_equal(src, out3));
+
+    remove_tree(root);
+}
+
+static void test_es_local_open_cleans_tmp(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_local_open_cleans_tmp";
+    const char* repo = ES_TEST_DIR "/test_es_local_open_cleans_tmp/repo";
+    es_storage_t s;
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    /* leftovers of a killed backup: plain files go, a folder we never create is left alone */
+    CHECK(make_file(repo, "tmp/abc123", 10));
+    CHECK(make_file(repo, "tmp/def456", 0));
+    CHECK(make_dir(repo, "tmp/keepdir"));
+    CHECK(make_file(repo, "tmp/keepdir/inner", 1));
+    CHECK(es_local_open(repo, &s) == ES_OK);
+    s.close(s.ctx);
+    CHECK(!path_exists(repo, "tmp/abc123"));
+    CHECK(!path_exists(repo, "tmp/def456"));
+    CHECK(path_exists(repo, "tmp/keepdir/inner"));
+
+    /* a file another writer still holds open can't be deleted; open must still succeed */
+    char* busy = NULL;
+    wchar_t* busy_wide = NULL;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    CHECK(es_path_join(repo, "tmp/busy", &busy) == ES_OK);
+    CHECK(es_utf8_to_wide(busy, &busy_wide) == ES_OK);
+    if (busy_wide)
+        h = CreateFileW(busy_wide, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    CHECK(es_local_open(repo, &s) == ES_OK);
+    s.close(s.ctx);
+    CHECK(path_exists(repo, "tmp/busy"));
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    free(busy);
+    free(busy_wide);
+
+    /* once released, the next open removes it */
+    CHECK(es_local_open(repo, &s) == ES_OK);
+    s.close(s.ctx);
+    CHECK(!path_exists(repo, "tmp/busy"));
+
+    remove_tree(root);
+}
+
+static void test_es_backup_killed_keeps_old(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_backup_killed_keeps_old";
+    const char* src  = ES_TEST_DIR "/test_es_backup_killed_keeps_old/src";
+    const char* repo = ES_TEST_DIR "/test_es_backup_killed_keeps_old/repo";
+    const char* out  = ES_TEST_DIR "/test_es_backup_killed_keeps_old/out";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    char snap_a[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap_a, 0, NULL) == ES_OK);
+
+    /* a crashed run leaves a half-written file in tmp/; the next run is cancelled mid-way */
+    char snap_b[32] = {0};
+    volatile int cancel = 0;
+    progress_rec rec = {0};
+    rec.cancel_on_first = &cancel;
+    CHECK(make_file(src, "new.txt", 7));
+    CHECK(make_file(repo, "tmp/half-written", 20));
+    CHECK(es_backup(repo, src, record_progress, &rec, &cancel, snap_b, 0, NULL) == ES_ERR_CANCELLED);
+    CHECK(!path_exists(repo, "tmp/half-written"));
+
+    /* only A is visible, and it still restores to exactly what was backed up */
+    es_str_list_t list;
+    CHECK(es_list(repo, &list) == ES_OK);
+    CHECK(list.count == 1);
+    if (list.count == 1)
+        CHECK_STR_EQ(list.items[0], snap_a);
+    es_str_list_free(&list);
+
+    CHECK(delete_file(src, "new.txt"));
+    CHECK(es_restore(repo, snap_a, out, NULL, NULL, NULL, NULL) == ES_OK);
+    CHECK(trees_equal(src, out));
+
+    remove_tree(root);
+}
+
+static void test_es_backup_corrupt_prev(void)
+{
+    const char* root = ES_TEST_DIR "/test_es_backup_corrupt_prev";
+    const char* src  = ES_TEST_DIR "/test_es_backup_corrupt_prev/src";
+    const char* repo = ES_TEST_DIR "/test_es_backup_corrupt_prev/repo";
+    const char* out1 = ES_TEST_DIR "/test_es_backup_corrupt_prev/out1";
+    const char* out2 = ES_TEST_DIR "/test_es_backup_corrupt_prev/out2";
+
+    remove_tree(root);
+    CHECK(make_dir(ES_TEST_DIR, ""));
+    CHECK(make_dir(root, ""));
+    CHECK(make_backup_source(src));
+    CHECK(es_local_init(repo) == ES_OK);
+
+    char snap_a[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap_a, 0, NULL) == ES_OK);
+
+    /* newest snapshot damaged: fast mode would trust it, so backup stops and names it */
+    char rel[64];
+    snprintf(rel, sizeof(rel), "snapshots/%s", snap_a);
+    CHECK(make_file(repo, rel, 9));
+
+    char id[32] = {0};
+    es_error_info_t err;
+    memset(&err, 'x', sizeof(err));
+    Sleep(1100);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id, 0, &err) == ES_ERR_CORRUPT);
+    CHECK(err.kind == ES_FAIL_MANIFEST);
+    CHECK_STR_EQ(err.snapshot, snap_a);
+    CHECK(err.path[0] == '\0');
+    CHECK(err.object_id[0] == '\0');
+    CHECK(count_entries(repo, "snapshots") == 1);
+
+    /* restore of the damaged one says the same */
+    CHECK(es_restore(repo, snap_a, out1, NULL, NULL, NULL, &err) == ES_ERR_CORRUPT);
+    CHECK(err.kind == ES_FAIL_MANIFEST);
+    CHECK_STR_EQ(err.snapshot, snap_a);
+
+    /* --verify never reads the old snapshot: the way past it */
+    char snap_b[32] = {0};
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap_b, 1, &err) == ES_OK);
+    CHECK(err.kind == ES_FAIL_NONE);
+    CHECK(count_entries(repo, "snapshots") == 2);
+
+    /* the good snapshot is now the newest, so fast mode works again */
+    char snap_c[32] = {0};
+    Sleep(1100);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap_c, 0, &err) == ES_OK);
+    CHECK(es_restore(repo, snap_c, out2, NULL, NULL, NULL, NULL) == ES_OK);
+    CHECK(trees_equal(src, out2));
 
     remove_tree(root);
 }
@@ -2303,24 +2475,24 @@ static void test_es_restore_invalid(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char snap[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, snap, 0, NULL) == ES_OK);
 
-    CHECK(es_restore(NULL, snap, out, NULL, NULL, NULL) == ES_ERR_INVALID);
-    CHECK(es_restore(repo, NULL, out, NULL, NULL, NULL) == ES_ERR_INVALID);
-    CHECK(es_restore(repo, snap, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(NULL, snap, out, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, NULL, out, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, snap, NULL, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
 
     /* bad and unknown snapshot ids */
-    CHECK(es_restore(repo, "../snap", out, NULL, NULL, NULL) == ES_ERR_INVALID);
-    CHECK(es_restore(repo, "20000101T000000Z", out, NULL, NULL, NULL) == ES_ERR_NOT_FOUND);
+    CHECK(es_restore(repo, "../snap", out, NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
+    CHECK(es_restore(repo, "20000101T000000Z", out, NULL, NULL, NULL, NULL) == ES_ERR_NOT_FOUND);
 
     /* target inside the repo, or a file */
     CHECK(es_restore(repo, snap, ES_TEST_DIR "/test_es_restore_invalid/repo/out",
-        NULL, NULL, NULL) == ES_ERR_INVALID);
+        NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
     CHECK(es_restore(repo, snap, ES_TEST_DIR "/test_es_restore_invalid/src/b.txt",
-        NULL, NULL, NULL) == ES_ERR_INVALID);
+        NULL, NULL, NULL, NULL) == ES_ERR_INVALID);
 
     /* not a repository */
-    CHECK(es_restore(src, snap, out, NULL, NULL, NULL) != ES_OK);
+    CHECK(es_restore(src, snap, out, NULL, NULL, NULL, NULL) != ES_OK);
     CHECK(!path_exists(out, ""));
 
     remove_tree(root);
@@ -2421,9 +2593,9 @@ static void test_es_backup_incremental(void)
 
     /* snapshot A, and a restore of it taken before anything changes */
     char id_a[32] = {0}, id_b[32] = {0}, id_c[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, id_a, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id_a, 0, NULL) == ES_OK);
     CHECK(count_files(repo, "objects") == INC_OBJECTS);
-    CHECK(es_restore(repo, id_a, out_a, NULL, NULL, NULL) == ES_OK);
+    CHECK(es_restore(repo, id_a, out_a, NULL, NULL, NULL, NULL) == ES_OK);
     CHECK(trees_equal(src, out_a));
 
     /* edit (new size), delete, rename, add a dir + file, and the trick file:
@@ -2441,12 +2613,12 @@ static void test_es_backup_incremental(void)
        dedups to x6; trick.txt is never opened, so "yyyy" is not stored. */
     Sleep(1100);
     progress_rec rec = {0};
-    CHECK(es_backup(repo, src, record_progress, &rec, NULL, id_b, 0) == ES_OK);
+    CHECK(es_backup(repo, src, record_progress, &rec, NULL, id_b, 0, NULL) == ES_OK);
     CHECK(strcmp(id_a, id_b) < 0);
     CHECK(count_files(repo, "objects") == INC_OBJECTS + 2);
     CHECK(rec.last_done == rec.last_total);  /* skipped files count once, not twice */
 
-    CHECK(es_restore(repo, id_b, out_b, NULL, NULL, NULL) == ES_OK);
+    CHECK(es_restore(repo, id_b, out_b, NULL, NULL, NULL, NULL) == ES_OK);
     CHECK(file_equals(out_b, "trick.txt", "xxxx", 4));
     CHECK(file_equals(out_b, "sub/renamed.txt", "xxxxxx", 6));
     CHECK(!path_exists(out_b, "del.txt"));
@@ -2454,9 +2626,9 @@ static void test_es_backup_incremental(void)
 
     /* snapshot C with verify: everything is re-read, so "yyyy" is caught */
     Sleep(1100);
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, id_c, 1) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id_c, 1, NULL) == ES_OK);
     CHECK(count_files(repo, "objects") == INC_OBJECTS + 3);
-    CHECK(es_restore(repo, id_c, out_c, NULL, NULL, NULL) == ES_OK);
+    CHECK(es_restore(repo, id_c, out_c, NULL, NULL, NULL, NULL) == ES_OK);
     CHECK(trees_equal(src, out_c));
 
     /* with trick.txt put back, B matches the source exactly */
@@ -2464,7 +2636,7 @@ static void test_es_backup_incremental(void)
     CHECK(trees_equal(src, out_b));
 
     /* A is untouched by the later snapshots */
-    CHECK(es_restore(repo, id_a, out_a2, NULL, NULL, NULL) == ES_OK);
+    CHECK(es_restore(repo, id_a, out_a2, NULL, NULL, NULL, NULL) == ES_OK);
     CHECK(trees_equal(out_a, out_a2));
 
     remove_tree(root);
@@ -2487,7 +2659,7 @@ static void test_es_backup_incremental_source(void)
     CHECK(es_local_init(repo) == ES_OK);
 
     char id[32] = {0};
-    CHECK(es_backup(repo, src, NULL, NULL, NULL, id, 0) == ES_OK);
+    CHECK(es_backup(repo, src, NULL, NULL, NULL, id, 0, NULL) == ES_OK);
     CHECK(count_files(repo, "objects") == 1);
 
     FILETIME mtime;
@@ -2497,14 +2669,14 @@ static void test_es_backup_incremental_source(void)
     /* same folder, other spelling: fast mode, "yyyy" not read */
     Sleep(1100);
     CHECK(es_backup(repo, ES_TEST_DIR "/test_es_backup_inc_src/./src/",
-        NULL, NULL, NULL, id, 0) == ES_OK);
+        NULL, NULL, NULL, id, 0, NULL) == ES_OK);
     CHECK(count_files(repo, "objects") == 1);
 
     /* different folder, same rel path + size + mtime: must be read */
     CHECK(make_dir(src2, ""));
     CHECK(write_with_mtime(src2, "trick.txt", "zzzz", &mtime));
     Sleep(1100);
-    CHECK(es_backup(repo, src2, NULL, NULL, NULL, id, 0) == ES_OK);
+    CHECK(es_backup(repo, src2, NULL, NULL, NULL, id, 0, NULL) == ES_OK);
     CHECK(count_files(repo, "objects") == 2);
 
     remove_tree(root);
@@ -2580,6 +2752,7 @@ int main(int argc, char** argv)
         TEST(test_es_chunk_file),
         TEST(test_es_local_init),
         TEST(test_es_local_open),
+        TEST(test_es_local_open_cleans_tmp),
         TEST(test_es_local_has_object),
         TEST(test_es_local_put_object),
         TEST(test_es_local_get_object),
@@ -2601,6 +2774,8 @@ int main(int argc, char** argv)
         TEST(test_es_restore_corrupt),
         TEST(test_es_restore_traversal),
         TEST(test_es_restore_cancel),
+        TEST(test_es_backup_killed_keeps_old),
+        TEST(test_es_backup_corrupt_prev),
         TEST(test_es_restore_invalid),
         TEST(test_es_backup_incremental),
         TEST(test_es_backup_incremental_source),
