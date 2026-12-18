@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>
 #include <sysinfoapi.h>
+#include <process.h>
 
 #include <easync/easync.h>
 
@@ -25,15 +26,31 @@ typedef struct {
 
 #define ES_RESTORE_TMP_SUFFIX ".vstmp"
 
+#define ES_RESTORE_AUTO_WORKERS 8    /* cap for opts->workers == 0 */
+#define ES_RESTORE_POLL_MS      100  /* main thread: progress / cancel check interval */
+
+/* state every restore worker sees */
 typedef struct {
-    es_storage_t*   st;
-    es_progress_fn  progress;  /* caller's fn, may be NULL */
-    void*           user;      /* caller's pointer, passed back to progress */
-    volatile int*   cancel;    /* caller's flag, may be NULL */
-    uint64_t        done, total;
-    const char*     snapshot_id;
-    es_error_info_t* err;      /* caller's struct, may be NULL */
-} restore_ctx;
+    /* set before the workers start, read-only after */
+    es_storage_t*        st;
+    const es_manifest_t* man;
+    const char*          target;
+    const char*          snapshot_id;
+    uint64_t             total;
+    volatile int*        cancel;      /* caller's flag, may be NULL; read, never written */
+    es_error_info_t*     caller_err;  /* es_restore's err, may be NULL; only the first_err winner writes it */
+    /* changed while workers run: Interlocked* only */
+    volatile LONG64      next;        /* next manifest index to claim */
+    volatile LONG64      done;        /* bytes written so far */
+    volatile LONG        first_err;   /* ES_OK until the first failure */
+    volatile LONG        stop;        /* ours: set on the first error or on cancel */
+} restore_shared;
+
+/* one per worker */
+typedef struct {
+    restore_shared*  sh;
+    es_error_info_t  err;  /* this worker's failure; copied to the caller's by the winner */
+} restore_worker;
 
 /* hash.h is internal, so the public header spells out the size */
 _Static_assert(sizeof(((es_error_info_t*)0)->object_id) == ES_HASH_HEX_LEN + 1,
@@ -233,11 +250,12 @@ static void set_fail(es_error_info_t* err, es_fail_kind kind, const char* snapsh
 }
 
 /* chunks -> <path>.vstmp, every chunk re-hashed against its id, then renamed into place */
-static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, const char* final_path)
+static int restore_file(restore_worker* w, const es_manifest_entry_t* entry, const char* final_path)
 {
-    if (!ctx || !entry || !final_path)
+    if (!w || !w->sh || !entry || !final_path)
         return ES_ERR_INVALID;
 
+    restore_shared* sh = w->sh;
     int rc = ES_OK, created = 0;
     HANDLE h = INVALID_HANDLE_VALUE;
     char* tmp_path = NULL;
@@ -272,19 +290,19 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
 
     for (size_t i = 0; i < entry->chunk_count; ++i)
     {
-        if (ctx->cancel && *ctx->cancel)
+        if (sh->stop || (sh->cancel && *sh->cancel))
         {
             rc = ES_ERR_CANCELLED;
             goto cleanup;
         }
 
-        rc = ctx->st->get_object(ctx->st->ctx, entry->ids[i], &data, &size);
+        rc = sh->st->get_object(sh->st->ctx, entry->ids[i], &data, &size);
         if (rc != ES_OK)
         {
             /* only "not there" is the repo's fault; NOMEM / IO stay what they are */
             if (rc == ES_ERR_NOT_FOUND)
             {
-                set_fail(ctx->err, ES_FAIL_MISSING, ctx->snapshot_id, entry->info.rel_path, entry->ids[i]);
+                set_fail(&w->err, ES_FAIL_MISSING, sh->snapshot_id, entry->info.rel_path, entry->ids[i]);
                 rc = ES_ERR_CORRUPT;
             }
             goto cleanup;
@@ -296,7 +314,7 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
 
         if (strcmp(out_hex, entry->ids[i]) != 0)
         {
-            set_fail(ctx->err, ES_FAIL_HASH, ctx->snapshot_id, entry->info.rel_path, entry->ids[i]);
+            set_fail(&w->err, ES_FAIL_HASH, sh->snapshot_id, entry->info.rel_path, entry->ids[i]);
             rc = ES_ERR_CORRUPT;
             goto cleanup;
         }
@@ -309,14 +327,12 @@ static int restore_file(restore_ctx* ctx, const es_manifest_entry_t* entry, cons
         data = NULL;
 
         written_total += size;
-        ctx->done += size;
-        if (ctx->progress)
-            ctx->progress(ctx->user, ctx->done, ctx->total, entry->info.rel_path);
+        InterlockedExchangeAdd64(&sh->done, (LONG64)size);
     }
 
     if (written_total != entry->info.size)
     {
-        set_fail(ctx->err, ES_FAIL_SIZE, ctx->snapshot_id, entry->info.rel_path, NULL);
+        set_fail(&w->err, ES_FAIL_SIZE, sh->snapshot_id, entry->info.rel_path, NULL);
         rc = ES_ERR_CORRUPT;
         goto cleanup;
     }
@@ -599,9 +615,88 @@ cleanup:
     return rc;
 }
 
+/* the bytes restored so far; an atomic read, so it can't tear even on 32-bit */
+static uint64_t restore_done(restore_shared* sh)
+{
+    return (uint64_t)InterlockedCompareExchange64(&sh->done, 0, 0);
+}
+
+/* thread body: claim manifest indexes from the shared counter until none are
+   left or someone set stop. Files are independent, so nothing else is shared. */
+static unsigned __stdcall restore_worker_main(void* arg)
+{
+    restore_worker* w = arg;
+    restore_shared* sh = w->sh;
+
+    for (;;)
+    {
+        /* returns the new value, so the first caller gets 1 = index 0 */
+        LONG64 i = InterlockedIncrement64(&sh->next) - 1;
+        if (i >= (LONG64)sh->man->count)
+            break;
+
+        if (sh->stop || (sh->cancel && *sh->cancel))
+            break;
+
+        const es_manifest_entry_t* entry = &sh->man->items[i];
+        if (entry->info.is_dir)
+            continue;  /* created by the main thread before the workers started */
+
+        char* full_path = NULL;
+        int rc = es_path_join(sh->target, entry->info.rel_path, &full_path);
+        if (rc == ES_OK)
+            rc = restore_file(w, entry, full_path);
+        free(full_path);
+
+        if (rc != ES_OK)
+        {
+            /* the first failure wins. CAS before stop: a worker that stops
+               because of our stop can't get its CANCELLED in first */
+            if (InterlockedCompareExchange(&sh->first_err, rc, ES_OK) == ES_OK && sh->caller_err)
+                *sh->caller_err = w->err;
+            InterlockedExchange(&sh->stop, 1);
+            break;
+        }
+    }
+
+    return 0;
+}
+
+/* main thread: wait for all workers, reporting progress and turning the
+   caller's cancel into our stop. Returns only once every worker has exited. */
+static void join_restore_workers(restore_shared* sh, HANDLE* handles, DWORD count,
+                                 es_progress_fn progress, void* user)
+{
+    for (;;)
+    {
+        DWORD r = WaitForMultipleObjects(count, handles, TRUE, ES_RESTORE_POLL_MS);
+        if (r == WAIT_TIMEOUT)
+        {
+            if (sh->cancel && *sh->cancel)
+                InterlockedExchange(&sh->stop, 1);
+            if (progress)
+                progress(user, restore_done(sh), sh->total, "");
+            continue;
+        }
+
+        if (r == WAIT_FAILED)
+        {
+            /* not expected with valid handles; still never leave one running */
+            InterlockedExchange(&sh->stop, 1);
+            for (DWORD k = 0; k < count; ++k)
+                WaitForSingleObject(handles[k], INFINITE);
+            InterlockedCompareExchange(&sh->first_err, ES_ERR_IO, ES_OK);
+        }
+        break;  /* WAIT_OBJECT_0: all of them are done */
+    }
+
+    for (DWORD k = 0; k < count; ++k)
+        CloseHandle(handles[k]);
+}
+
 int es_restore(const char* repo, const char* snapshot_id, const char* target,
                es_progress_fn progress, void* user, volatile int* cancel,
-               es_error_info_t* err)
+               es_error_info_t* err, const es_restore_opts_t* opts)
 {
     /* before any return: a reused struct must not show an old failure */
     if (err)
@@ -610,17 +705,22 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
     if (!repo || !target)
         return ES_ERR_INVALID;
 
+    int requested = opts ? opts->workers : 0;  /* 0 = automatic */
+    if (requested < 0)
+        return ES_ERR_INVALID;
+
     int rc = ES_OK, inside = 1;
     es_storage_t stor = {0};
     void* data = NULL;
-    size_t size = 0;
+    size_t size = 0, files = 0;
     es_manifest_t* man = NULL;
-    restore_ctx ctx = {0};
-    ctx.cancel = cancel;
-    ctx.progress = progress;
-    ctx.user = user;
-    ctx.err = err;
-    ctx.snapshot_id = snapshot_id;
+    restore_worker* workers = NULL;
+    HANDLE* handles = NULL;
+    restore_shared sh = {0};
+    sh.cancel = cancel;
+    sh.snapshot_id = snapshot_id;
+    sh.target = target;
+    sh.caller_err = err;
 
     rc = es_validate_snapshot_id(snapshot_id);
     if (rc != ES_OK)
@@ -635,7 +735,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
     rc = es_local_open(repo, &stor);
     if (rc != ES_OK)
         goto cleanup;
-    ctx.st = &stor;
+    sh.st = &stor;
 
     rc = stor.get_snapshot(stor.ctx, snapshot_id, &data, &size);
     if (rc != ES_OK)
@@ -648,6 +748,7 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
             set_fail(err, ES_FAIL_MANIFEST, snapshot_id, NULL, NULL);
         goto cleanup;
     }
+    sh.man = man;
 
     /* validate everything before the first write: entry #500 being "../x" must not leave 499 files behind */
     for (size_t i = 0; i < man->count; ++i)
@@ -660,42 +761,101 @@ int es_restore(const char* repo, const char* snapshot_id, const char* target,
             goto cleanup;
         }
 
-        ctx.total += man->items[i].info.size;
+        sh.total += man->items[i].info.size;
+        if (!man->items[i].info.is_dir)
+            files++;
     }
 
     rc = validate_target_dir(target);
     if (rc != ES_OK)
         goto cleanup;
 
+    /* pass 1, main thread: all directories, so workers never create any */
     for (size_t i = 0; i < man->count; ++i)
     {
+        if (!man->items[i].info.is_dir)
+            continue;
+
         char* full_path = NULL;
         rc = es_path_join(target, man->items[i].info.rel_path, &full_path);
         if (rc != ES_OK)
             goto cleanup;
 
-        if (man->items[i].info.is_dir)
+        /* manifest is sorted, so a missing parent means a broken manifest */
+        rc = es_create_dir(full_path);
+        if (rc == ES_ERR_NOT_FOUND)
         {
-            /* manifest is sorted, so a missing parent means a broken manifest */
-            rc = es_create_dir(full_path);
-            if (rc == ES_ERR_NOT_FOUND)
-            {
-                set_fail(err, ES_FAIL_MANIFEST, snapshot_id, man->items[i].info.rel_path, NULL);
-                rc = ES_ERR_CORRUPT;
-            }
+            set_fail(err, ES_FAIL_MANIFEST, snapshot_id, man->items[i].info.rel_path, NULL);
+            rc = ES_ERR_CORRUPT;
         }
-        else
-            rc = restore_file(&ctx, &man->items[i], full_path);
 
         free(full_path);
         if (rc != ES_OK)
             goto cleanup;
     }
 
-    if (ctx.cancel && *ctx.cancel)
+    /* how many workers: what was asked (or one per CPU, up to 8), what the
+       backend allows, what WaitForMultipleObjects can wait on, and no more than files */
+    size_t count = (size_t)requested;
+    if (count == 0)
+    {
+        DWORD cpus = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        count = cpus ? cpus : 1;
+        if (count > ES_RESTORE_AUTO_WORKERS)
+            count = ES_RESTORE_AUTO_WORKERS;
+    }
+    size_t backend_max = stor.max_parallel > 0 ? (size_t)stor.max_parallel : 1;
+    if (count > backend_max)
+        count = backend_max;
+    if (count > MAXIMUM_WAIT_OBJECTS)
+        count = MAXIMUM_WAIT_OBJECTS;
+    if (count > files)
+        count = files;
+
+    /* a first report with the total; also the caller's chance to cancel before any file */
+    if (progress)
+        progress(user, 0, sh.total, "");
+
+    /* pass 2: the files, on `count` threads sharing one index counter */
+    if (count > 0)
+    {
+        workers = calloc(count, sizeof(*workers));
+        handles = calloc(count, sizeof(*handles));
+        if (!workers || !handles)
+        {
+            rc = ES_ERR_NOMEM;
+            goto cleanup;
+        }
+
+        DWORD started = 0;
+        for (size_t k = 0; k < count; ++k)
+        {
+            workers[k].sh = &sh;
+            HANDLE h = (HANDLE)_beginthreadex(NULL, 0, restore_worker_main, &workers[k], 0, NULL);
+            if (!h)
+                break;  /* fewer workers is fine: the rest just take more files */
+            handles[started++] = h;
+        }
+        if (started == 0)
+        {
+            rc = ES_ERR_NOMEM;
+            goto cleanup;
+        }
+
+        /* sh, workers and man are used by the threads: nothing below runs before they're all gone */
+        join_restore_workers(&sh, handles, started, progress, user);
+        rc = (int)sh.first_err;
+    }
+
+    if (rc == ES_OK && cancel && *cancel)
         rc = ES_ERR_CANCELLED;
 
+    if (rc == ES_OK && progress)
+        progress(user, restore_done(&sh), sh.total, "");
+
 cleanup:
+    free(workers);
+    free(handles);
     es_manifest_free(man);
     if (stor.close) stor.close(stor.ctx);
     free(data);

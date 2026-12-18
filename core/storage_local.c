@@ -658,6 +658,9 @@ int es_local_open(const char* repo_path, es_storage_t* out)
     clean_tmp_dir(c->tmp_dir);
 
     out->ctx = c;
+    /* get_object keeps no shared state (read_all: own handle and buffer; c is
+       read-only after open), so any number of threads may call it */
+    out->max_parallel = MAXIMUM_WAIT_OBJECTS;
     out->get_object = es_local_get_object;
     out->get_snapshot = es_local_get_snapshot;
     out->has_object = es_local_has_object;

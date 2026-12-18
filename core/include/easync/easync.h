@@ -46,6 +46,12 @@ typedef struct es_str_list
     char** items;
 } es_str_list_t;
 
+/* zeroed (or a NULL pointer) = defaults */
+typedef struct es_restore_opts
+{
+    int workers;  /* threads restoring files; 0 = one per CPU, up to 8 */
+} es_restore_opts_t;
+
 const char* es_version(void);
 const char* es_strerr(int err);
 const char* es_fail_kind_str(es_fail_kind kind);
@@ -61,9 +67,11 @@ int es_backup(const char* repo, const char* source,
     char out_snapshot_id[32], int verify, es_error_info_t* err);
 
 int es_list(const char* repo, es_str_list_t* out);
+/* progress is called from the calling thread only (it never needs to be
+   thread-safe), with "" as the path: files are restored in parallel. */
 int es_restore(const char* repo, const char* snapshot_id, const char* target,
                es_progress_fn progress, void* user, volatile int* cancel,
-               es_error_info_t* err);
+               es_error_info_t* err, const es_restore_opts_t* opts);
 
 typedef struct es_verify_report
 {
