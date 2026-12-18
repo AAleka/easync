@@ -519,7 +519,7 @@ static int cmd_restore(const char* repo, const char* snapshot, const char* targe
     es_error_info_t err;
 
     progress_start(&st);
-    rc = es_restore(repo, snapshot, target, print_progress, &st, NULL, &err);
+    rc = es_restore(repo, snapshot, target, print_progress, &st, NULL, &err, NULL);
     printf("\n");
     if (rc != ES_OK)
     {

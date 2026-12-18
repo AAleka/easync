@@ -27,11 +27,22 @@ add_library(blake3 STATIC
     third_party/blake3/c/blake3.c
     third_party/blake3/c/blake3_dispatch.c
     third_party/blake3/c/blake3_portable.c
+    third_party/blake3/c/blake3_sse2.c
+    third_party/blake3/c/blake3_sse41.c
+    third_party/blake3/c/blake3_avx2.c
+    third_party/blake3/c/blake3_avx512.c
 )
 target_include_directories(blake3 PUBLIC third_party/blake3/c)
-target_compile_definitions(blake3 PRIVATE
-    BLAKE3_NO_SSE2 BLAKE3_NO_SSE41 BLAKE3_NO_AVX2 BLAKE3_NO_AVX512
-)
+if (NOT MSVC)
+    set_source_files_properties(third_party/blake3/c/blake3_sse2.c 
+                                PROPERTIES COMPILE_OPTIONS "-msse2")
+    set_source_files_properties(third_party/blake3/c/blake3_sse41.c 
+                                PROPERTIES COMPILE_OPTIONS "-msse4.1")
+    set_source_files_properties(third_party/blake3/c/blake3_avx2.c 
+                                PROPERTIES COMPILE_OPTIONS "-mavx2")
+    set_source_files_properties(third_party/blake3/c/blake3_avx512.c 
+                                PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512vl")
+endif()
 
 # core library
 add_library(easync_core STATIC 

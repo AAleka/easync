@@ -7,8 +7,11 @@
 extern "C" {
 #endif
 
+/* get_object may be called from up to max_parallel threads at once (parallel
+   restore); every other function is called from one thread at a time. */
 typedef struct es_storage {
     void* ctx;
+    int   max_parallel;  /* concurrent get_object calls the backend supports, >= 1 */
     int (*has_object)(void* ctx, const char* id, int* exists);
     int (*put_object)(void* ctx, const char* id, const void* data, size_t size);
     int (*get_object)(void* ctx, const char* id, void** data, size_t* size);
